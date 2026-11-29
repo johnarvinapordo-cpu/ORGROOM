@@ -1,6 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">RÉROOM</title>
+  <desc id="desc">A clean open doorway with a reserved-space check mark.</desc>
   <rect width="512" height="512" rx="112" fill="#17233b"/>
-  <path d="M174 342V165c0-16 13-29 29-29h76c16 0 29 13 29 29v177" fill="none" stroke="#9bb0ff" stroke-width="34" stroke-linecap="round"/>
-  <path d="M214 342V207" fill="none" stroke="#9bb0ff" stroke-width="34" stroke-linecap="round"/>
-  <path d="M309 342h-78" fill="none" stroke="#dfe6ff" stroke-width="26" stroke-linecap="round"/>
+  <path d="M132 394V151c0-24 19-43 43-43h162c24 0 43 19 43 43v243" fill="none" stroke="#8eb8ff" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M218 394V189" fill="none" stroke="#dce9ff" stroke-width="28" stroke-linecap="round"/>
+  <path d="m270 284 34 34 76-82" fill="none" stroke="#72d6c0" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M174 394h164" fill="none" stroke="#dce9ff" stroke-width="22" stroke-linecap="round"/>
 </svg>

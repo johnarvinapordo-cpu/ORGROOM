@@ -78,7 +78,7 @@ export default function ChatWidget({api,user,theme='light',open,onOpenChange,sel
       setSelectedId(current=>current||Number(data.conversation.id));
       const conv=data.conversation;
       if(Number(data.unreadCount||0)>0 && conv.lastAdminMessageId && Number(conv.lastAdminMessageId)!==Number(seenLatestRef.current)){
-        setBanner({conversationId:Number(conv.id),sender:'ORGROOM Admin Team',preview:conv.lastAdminMessage,createdAt:conv.lastAdminMessageAt,messageId:conv.lastAdminMessageId});
+        setBanner({conversationId:Number(conv.id),sender:'RÉROOM Admin Team',preview:conv.lastAdminMessage,createdAt:conv.lastAdminMessageAt,messageId:conv.lastAdminMessageId});
         if(seenLatestRef.current!==null && bannerMessageRef.current!==conv.lastAdminMessageId){bannerMessageRef.current=conv.lastAdminMessageId;playPing();}
         seenLatestRef.current=conv.lastAdminMessageId;
       }
@@ -220,12 +220,12 @@ export default function ChatWidget({api,user,theme='light',open,onOpenChange,sel
           <button className="orgchat-alert-close" onClick={()=>setBanner(null)} aria-label="Dismiss message alert"><X size={17}/></button>
         </div>
       )}
-      {!open&&<button className="orgchat-fab" onClick={()=>onOpenChange(true)} aria-label="Open messages" title="Messages">
+      {!open&&<button className="orgchat-fab" data-guide-target="messaging-launcher" onClick={()=>onOpenChange(true)} aria-label="Open messages" title="Messages">
         <MessageCircle size={27} strokeWidth={2.5}/>
         {totalUnread>0&&<span className="orgchat-fab-badge">{totalUnread>99?'99+':totalUnread}</span>}
       </button>}
       {open&&(
-        <section className={`orgchat-panel ${theme==='dark'?'is-dark':''}`} role="dialog" aria-label="ORGROOM messages">
+        <section className={`orgchat-panel ${theme==='dark'?'is-dark':''}`} role="dialog" aria-label="RÉROOM messages">
           <header className="orgchat-header">
             <div className="orgchat-header-icon"><MessageSquare size={20}/></div>
             <div className="orgchat-header-title"><b>{isAdmin?'Admin inbox':'Contact Admin'}</b><span>{isAdmin?'Teacher support conversations':'Your private conversation with the Admin team'}</span></div>
@@ -248,11 +248,11 @@ export default function ChatWidget({api,user,theme='light',open,onOpenChange,sel
             <div className="orgchat-thread">
               {isAdmin&&selectedId&&<div className="orgchat-thread-back"><button onClick={()=>{setSelectedId(null);onSelectConversation?.(null);setMessages([]);}}><ChevronLeft size={16}/> All conversations</button></div>}
               <div className="orgchat-thread-heading">
-                <div><b>{isAdmin?(activeConversation?.teacherName||'Select a conversation'):(user?.name||'Your conversation')}</b><span>{isAdmin?(activeConversation?.teacherEmail||'Teacher conversation'):'ORGROOM Admin Team'}</span></div>
+                <div><b>{isAdmin?(activeConversation?.teacherName||'Select a conversation'):(user?.name||'Your conversation')}</b><span>{isAdmin?(activeConversation?.teacherEmail||'Teacher conversation'):'RÉROOM Admin Team'}</span></div>
                 {unread>0&&<span className="orgchat-unread-label">{unread} unread</span>}
               </div>
               <div className="orgchat-messages" onScroll={e=>{const el=e.currentTarget;setAutoScroll(el.scrollHeight-el.scrollTop-el.clientHeight<80);}}>
-                {loading&&!messages.length?<div className="orgchat-loading">Loading conversation…</div>:!selectedId?<div className="orgchat-empty"><MessageCircle size={30}/><b>Select a Teacher conversation</b><span>Incoming Teacher messages will appear in this shared inbox.</span></div>:!messages.length?<div className="orgchat-empty"><MessageCircle size={30}/><b>Start the conversation</b><span>Send a message to the ORGROOM Admin team.</span></div>:messages.map(m=>{
+                {loading&&!messages.length?<div className="orgchat-loading">Loading conversation…</div>:!selectedId?<div className="orgchat-empty"><MessageCircle size={30}/><b>Select a Teacher conversation</b><span>Incoming Teacher messages will appear in this shared inbox.</span></div>:!messages.length?<div className="orgchat-empty"><MessageCircle size={30}/><b>Start the conversation</b><span>Send a message to the RÉROOM Admin team.</span></div>:messages.map(m=>{
                   const mine=Number(m.senderId)===Number(user.id);
                   return <div key={m.id} className={`orgchat-message-row ${mine?'mine':'theirs'}`}>
                     {!mine&&<small className="orgchat-sender">{m.senderName}</small>}

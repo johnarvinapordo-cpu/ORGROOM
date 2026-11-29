@@ -1,5 +1,5 @@
 /**
- * ORGROOM room image registry.
+ * RÉROOM room image registry.
  *
  * Keys are the exact facilities.id values returned by /api/facilities.
  * Add a real photograph later by mapping that ID to its public image path.

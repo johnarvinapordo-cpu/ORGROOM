@@ -1,20 +1,23 @@
-# ORGROOM — Facility Reservation Platform
+# RÉROOM — Facility Reservation Platform
 
-This build uses the supplied `FL_1st-Sem-AY-2026-2027-FINAL.xlsx` as the source of truth for the facilities and room schedules.
+This is the existing RÉROOM facility-reservation project, preserving its current authentication, reservations, schedules, messages, notifications, user roles, and system settings.
 
 ## Included
-- ORGROOM React/Vite frontend
-- Node/Express authentication + reservation backend
-- MySQL/MariaDB database script: `ORGROOM_REAL_SCHEDULE_DATABASE.sql`
-- Existing users and email-verification infrastructure retained
-- Reservation and recurring room-schedule tables retained
-- Real room/facility list and schedule occupancy extracted from the workbook's `CLASSROOMS FINALIZATION` and `Computer Laboratory` sheets
+- RÉROOM React/Vite frontend
+- Node/Express authentication and reservation backend
+- MySQL/MariaDB schema migrations in `migrations/`
+- Existing users, reservation history, and email-verification infrastructure retained
+- Database-backed facilities and weekly room schedules
+- Teacher, Admin, and Super Admin workflows
 
 ## Database
-1. Open phpMyAdmin or another MySQL/MariaDB client.
-2. Import `ORGROOM_REAL_SCHEDULE_DATABASE.sql`.
-3. The script creates `orgroom_db` and all required ORGROOM tables.
-4. Copy `.env.example` to `.env`, then enter your own database and email-service settings. Do not share or upload `.env`.
+This project update is intended for the existing RÉROOM database. It does not include a production database dump or a database reset script.
+
+1. Back up the target database before applying any change.
+2. For this update, open phpMyAdmin and select the existing database (`defaultdb` on Aiven production).
+3. Run `migrations/20261129_reroom_capacity_duplicates.sql`. It is safe to run again and does not drop or recreate tables.
+4. The migration sets facilities already classified as `Classroom` to a 55-student capacity and moves the existing `Computer Laboratory CBS` facility (ID 5 in the supplied Aiven export) under `Building A`. It also adds the duplicate-review fields if missing.
+5. Copy `.env.example` to `.env`, then retain your own database and email-service settings. Do not share or upload `.env`.
 
 ## Run
 From the project folder, run only:
@@ -67,12 +70,12 @@ On backend startup, the existing database initialization routine safely updates 
 ## Schedule source notes
 The database intentionally does not carry over the previous database's unrelated/fake facility catalog, class-meeting/raw-import tables, or unrelated schedule records. Facility names are based on the supplied workbook's final schedule headers. Schedule rows retain the workbook's day, time, course, program/block, instructor, term dates, and source sheet/header information.
 
-Room capacities are left NULL because the supplied schedule does not provide capacity values; the UI therefore displays `Capacity not listed` rather than inventing capacities.
+Facilities already classified as `Classroom` use a 55-student maximum. Non-classroom facility capacities remain as configured in the database. The application reuses the existing `reservations.attendees` field for the expected student count; it does not add a second headcount column.
 
 
 ## Teacher-to-Admin Messaging
 
-ORGROOM now includes a persistent Teacher-to-Admin chat panel. The blue floating chat button appears at the lower-right of authenticated pages. Teachers have one private conversation with the Admin team; Admin and Super Admin accounts share the Admin inbox. Messages and per-user read positions are stored in MariaDB/MySQL, not in browser storage.
+RÉROOM now includes a persistent Teacher-to-Admin chat panel. The blue floating chat button appears at the lower-right of authenticated pages. Teachers have one private conversation with the Admin team; Admin and Super Admin accounts share the Admin inbox. Messages and per-user read positions are stored in MariaDB/MySQL, not in browser storage.
 
 ### Database migration
 
@@ -107,8 +110,38 @@ npm install
 npm run dev
 ```
 
-Configure the same `.env` database and email settings already required by ORGROOM. Do not copy production secrets into source control.
+Configure the same `.env` database and email settings already required by RÉROOM. Do not copy production secrets into source control.
 
 ## Super Admin authority update
 
 The current implementation includes the Super Admin approval hierarchy, automatic validation-backed approval for Super Admin reservations, reason-required audited decision overrides, role identity in Profile, global settings, facility and weekly schedule controls, database-backed reports, and read-only audit/decision history. See `SUPER_ADMIN_AUTHORITY_UPDATE.md` for the role matrix, additive database migration, and local test instructions. The migration is also initialized additively by the backend's existing database setup routine.
+
+## Page-by-page first-time guides
+
+- Newly created accounts receive independent role-specific guides for each accessible major navigation section. Each guide can be completed or skipped separately.
+- Accounts that existed before the rollout are marked as ineligible for automatic guides, but can open **Profile → Getting Started → View Guides** to replay any section manually.
+- The backend persists progress by authenticated user ID and guide key in `orgroom_user_guide_progress`; manual replay does not modify automatic progress.
+- The backend applies the additive database update through `ensureDatabase()` at startup. The repeatable SQL migration is `migrations/20261126_page_onboarding_guides.sql`.
+
+Implementation and test notes: `ORGROOM_ONBOARDING_GUIDE.md`.
+
+
+
+
+## Classroom capacity and duplicate booking review
+
+- Classroom reservations require a whole-number student count from 1 through 55. The backend independently enforces this limit on submission and reservation edits. Non-classroom facility capacities retain their existing rules.
+- Teacher submissions are checked against that Teacher's active `PENDING` and `APPROVED` reservations using exact time overlap. If a conflict exists, the Teacher can review the details and explicitly continue; the new request stays `PENDING` and is flagged for Admin review.
+- Admins see the original conflict details. Approving a flagged request requires a second confirmation. Other requesters' room conflicts and recurring weekly schedules remain blocking.
+- `Computer Laboratory CBS` remains the same facility record and is grouped under `Building A`; its facility ID, building code, image, and linked schedule/reservation IDs are retained.
+- See `REROOM_UPDATE_NOTES.md` and `migrations/20261129_reroom_capacity_duplicates.sql` for implementation and migration details.
+
+
+## School Building floor and facility migration (29 November 2026)
+
+For the local XAMPP database, select `orgroom_db` in phpMyAdmin and import/run:
+`migrations/20261129_reroom_facility_floors_consultations_pool.sql`. The migration is additive and safe to re-run. It keeps existing facility IDs and linked reservation/schedule records, reuses the existing Activity Area record, and inserts only missing facility names.
+
+The backend also adds the three facility metadata columns automatically at startup. New Consultation Rooms, the two added classrooms, and Pool are marked `schedule_configured = 0`; they remain unavailable for booking until a Super Admin adds a real weekly schedule. The Pool is deliberately labelled with an unspecified location because no verified building/floor information was supplied.
+
+The Available Rooms page groups School Building facilities by Ground Floor, Second Floor, and Third Floor. Any School Building facility without verified floor information appears under `Floor not specified`. The Super Admin facility editor can maintain floor and location descriptions.

@@ -5,11 +5,12 @@ import {
   CheckCircle2, XCircle, CircleAlert, Plus, Trash2, Pencil, SlidersHorizontal,
   ClipboardList, GraduationCap, BarChart3, Sparkles, Mail, LockKeyhole, Eye,
   EyeOff, RefreshCw, CalendarCheck2, MapPin, Wifi, Monitor, Wind, Armchair,
-  Check, X, Send, MessageSquare, ListChecks, Sun, Moon, ChevronDown, BellRing, Navigation, LocateFixed, Layers, RotateCcw, ArrowUp, ArrowDown, Footprints, Building, DoorClosed, Accessibility, Info, AlertTriangle
+  Check, X, Send, MessageSquare, ListChecks, Sun, Moon, ChevronDown, BellRing, Navigation, LocateFixed, Layers, RotateCcw, ArrowUp, ArrowDown, Footprints, Building, DoorClosed, Accessibility, Info, AlertTriangle, BookOpen
 } from 'lucide-react';
 import RoomImage from './RoomImage.jsx';
 import ChatWidget from './ChatWidget.jsx';
 import SuperAdminConsole from './SuperAdminConsole.jsx';
+import OnboardingGuide, { OnboardingGuideLibrary, getPageGuideForTab, getPageGuidesForRole } from './OnboardingGuide.jsx';
 import { parseApiTimestamp, formatManilaTime, formatManilaDate, formatManilaDateTime, manilaTodayISO, manilaCurrentMinutes } from './utils/time.js';
 import {
   RESERVATION_WINDOW_START_MINUTES,
@@ -48,7 +49,10 @@ async function api(path, options={}) {
   const body = await res.json().catch(()=>({}));
   if(!res.ok) {
     if(res.status===401 && path!=='/api/auth/me'){ try{localStorage.removeItem('orgroom-session');}catch{} }
-    throw new Error(body.message || body.detail || 'Request failed.');
+    const error = new Error(body.message || body.detail || 'Request failed.');
+    error.status = res.status;
+    error.data = body;
+    throw error;
   }
   return body;
 }
@@ -113,9 +117,13 @@ function availabilityForRoom(
 
   if (
     calendarIndicators &&
-    (name.includes('church') || name.includes('pool'))
+    name.includes('church')
   ) {
     return { key: 'available', status: 'AVAILABLE', intervals: [] };
+  }
+
+  if (room?.scheduleConfigured === false) {
+    return { key: 'unavailable', status: 'SCHEDULE NOT CONFIGURED', intervals: [] };
   }
 
   const facilityStatus = String(room?.status || 'AVAILABLE').toUpperCase();
@@ -317,7 +325,7 @@ function Auth({onLogin}){
   return (
     <div className="auth-page">
       <div className="auth-art">
-        <div className="brand brand-lg"><div className="brand-mark"><DoorOpen/></div><div><b>ORGROOM</b><span>Facility Reservation Platform</span></div></div>
+        <div className="brand brand-lg"><div className="brand-mark"><img src="/icons/orgroom.svg" alt="" aria-hidden="true"/></div><div><b>RÉROOM</b><span>Facility Reservation Platform</span></div></div>
         <div className="art-copy">
           <span className="eyebrow">CARD-MRI DEVELOPMENT INSTITUTE, INC.</span>
           <h1>Campus spaces,<br/><em>made easier to manage.</em></h1>
@@ -325,11 +333,11 @@ function Auth({onLogin}){
         </div>
       </div>
       <div className="auth-card">
-        <div className="mobile-brand brand"><div className="brand-mark"><DoorOpen/></div><div><b>ORGROOM</b><span>Facility Reservation Platform</span></div></div>
+        <div className="mobile-brand brand"><div className="brand-mark"><img src="/icons/orgroom.svg" alt="" aria-hidden="true"/></div><div><b>RÉROOM</b><span>Facility Reservation Platform</span></div></div>
         <div className="auth-head">
           <span className="eyebrow">SECURE CAMPUS ACCESS</span>
           <h2>{title}</h2>
-          <p>{mode==='login'&&step==='code'?'We sent a verification code to your email address. Enter it below to continue.':mode==='login'?'Sign in with your registered account to access the ORGROOM facility reservation portal.':'We will verify your email before changing the password.'}</p>
+          <p>{mode==='login'&&step==='code'?'We sent a verification code to your email address. Enter it below to continue.':mode==='login'?'Sign in with your registered account to access the RÉROOM facility reservation portal.':'We will verify your email before changing the password.'}</p>
         </div>
         <form className="auth-action-form" onSubmit={e=>{e.preventDefault();if(!busy)submit();}}>
         {error&&<div className="alert danger"><CircleAlert/>{error}</div>}
@@ -357,7 +365,7 @@ function Auth({onLogin}){
         )}
         <button type="submit" className="primary-btn auth-submit" disabled={busy}>{busy?'Please wait…':mode==='login'?(step==='code'?'Verify & Sign in':'Sign in'):(step==='reset'?'Reset password':'Send code')}<ChevronRight/></button>
         </form>
-        <div className="auth-switch">{mode==='login'?<span>Accounts are created by authorized ORGROOM administrators.</span>:<>Back to <button type="button" onClick={()=>{setMode('login');reset();}}>Sign in</button></>}</div>
+        <div className="auth-switch">{mode==='login'?<span>Accounts are created by authorized RÉROOM administrators.</span>:<>Back to <button type="button" onClick={()=>{setMode('login');reset();}}>Sign in</button></>}</div>
       </div>
     </div>
   );
@@ -435,11 +443,11 @@ function Sidebar({
       <div className="side-brand brand">
 
         <div className="brand-mark">
-          <DoorOpen/>
+          <img src="/icons/orgroom.svg" alt="" aria-hidden="true"/>
         </div>
 
         <div className="brand-copy">
-          <b>ORGROOM</b>
+          <b>RÉROOM</b>
           <span>Campus operations</span>
         </div>
 
@@ -468,11 +476,12 @@ function Sidebar({
       </div>
 
 
-      <nav>
+      <nav data-guide-target="navigation">
 
         {items.map(([id,label,Icon])=>(
           <button
             key={id}
+            data-guide-target={`nav-${id}`}
             className={tab===id?'active':''}
             title={sidebarCollapsed ? label : undefined}
             onClick={()=>{
@@ -566,10 +575,11 @@ function MobileBottomNav({tab,setTab,user}){
       ];
 
   return (
-    <nav className="mobile-bottom-nav" style={{'--mobile-nav-count':items.length}} aria-label="Mobile navigation">
+    <nav className="mobile-bottom-nav" data-guide-target="navigation" style={{'--mobile-nav-count':items.length}} aria-label="Mobile navigation">
       {items.map(([id,label,Icon])=>(
         <button
           key={id}
+          data-guide-target={`nav-${id}`}
           className={tab===id?'active':''}
           onClick={()=>setTab(id)}
           aria-label={label}
@@ -616,10 +626,10 @@ function AdminSidebar({
       <div className="admin-brand-block">
         <div className="side-brand brand">
           <div className="brand-mark admin-brand-mark">
-            {isSuperAdmin(user.role) ? <Crown/> : <ShieldCheck/>}
+            <img src="/icons/orgroom.svg" alt="" aria-hidden="true"/>
           </div>
           <div className="brand-copy">
-            <b>ORGROOM</b>
+            <b>RÉROOM</b>
             <span>Admin control center</span>
           </div>
           <button
@@ -647,10 +657,11 @@ function AdminSidebar({
 
       <div className="side-label">Management</div>
 
-      <nav>
+      <nav data-guide-target="navigation">
         {items.map(([id,label,Icon])=>(
           <button
             key={id}
+            data-guide-target={`nav-${id}`}
             className={tab===id?'active':''}
             title={sidebarCollapsed ? label : undefined}
             onClick={()=>{
@@ -702,7 +713,7 @@ function AdminSidebar({
 
 /* ============================================================
    GLOBAL SMART SEARCH
-   Uses the authenticated API and existing ORGROOM destinations.
+   Uses the authenticated API and existing RÉROOM destinations.
    ============================================================ */
 function HighlightMatch({ value='', query='' }) {
   const text=String(value ?? '');
@@ -755,7 +766,8 @@ function SearchResultRow({item,query,onSelect,active=false}){
             id:item.id,
             name:item.roomName||item.title,
             building:item.building,
-            type:item.facilityType
+            type:item.facilityType,
+            imageUrl:item.imageUrl
           }}
           className="global-search-room-image"
         />
@@ -883,7 +895,7 @@ function GlobalSearch({user,onSelect,onSubmit}){
   const suggestionPanel=showPanel && (
     <div className="global-search-dropdown" role="listbox" aria-label="Search suggestions">
       <div className="global-search-dropdown-head"><span>SEARCH SUGGESTIONS</span>{loading&&<span className="global-search-loading"><i/> Searching</span>}</div>
-      {loading ? <div className="global-search-message"><span className="global-search-spinner"/> Finding matching ORGROOM records…</div> : error ? <div className="global-search-message error">{error}</div> : results ? <SearchResultGroups data={results} query={trimmed} onSelect={choose} activeIndex={activeIndex}/> : null}
+      {loading ? <div className="global-search-message"><span className="global-search-spinner"/> Finding matching RÉROOM records…</div> : error ? <div className="global-search-message error">{error}</div> : results ? <SearchResultGroups data={results} query={trimmed} onSelect={choose} activeIndex={activeIndex}/> : null}
       {!loading && !error && results && <button type="button" className="global-search-all-results" onMouseDown={event=>event.preventDefault()} onClick={submit}>View all search results <ChevronRight/></button>}
     </div>
   );
@@ -912,7 +924,7 @@ function SearchResultsPage({query,user,onSelect}){
   return (
     <div className="page global-search-results-page">
       <div className="page-heading"><div><span className="eyebrow">GLOBAL SEARCH</span><h2>Results for “{query}”</h2><p>Search results are limited to records and destinations you are allowed to access.</p></div></div>
-      {loading ? <div className="global-search-page-state"><span className="global-search-spinner"/> Searching ORGROOM…</div> : error ? <div className="alert danger"><CircleAlert/>{error}</div> : results ? <div className="global-search-results-groups"><SearchResultGroups data={results} query={query} onSelect={onSelect}/></div> : null}
+      {loading ? <div className="global-search-page-state"><span className="global-search-spinner"/> Searching RÉROOM…</div> : error ? <div className="alert danger"><CircleAlert/>{error}</div> : results ? <div className="global-search-results-groups"><SearchResultGroups data={results} query={query} onSelect={onSelect}/></div> : null}
     </div>
   );
 }
@@ -963,6 +975,7 @@ function Topbar({
 
         <button
           className="theme-toggle"
+          data-guide-target="theme-toggle"
           onClick={onToggleTheme}
           title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
           aria-label={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
@@ -973,6 +986,7 @@ function Topbar({
         <div className="notification-anchor">
           <button
             className={`icon-btn notification-btn ${notificationsOpen?'active':''}`}
+            data-guide-target="notifications-button"
             onClick={onNotificationOpen}
             title={unreadCount ? `${unreadCount} unread notification${unreadCount===1?'':'s'}` : 'Notifications'}
             aria-label={unreadCount ? `${unreadCount} unread notifications` : 'Notifications'}
@@ -1035,7 +1049,7 @@ function NotificationCenter({notifications=[],unreadCount=0,onClose}){
     <div className="notification-panel" role="dialog" aria-label="Notifications">
       <div className="notification-panel-head">
         <div>
-          <span className="eyebrow">ORGROOM</span>
+          <span className="eyebrow">RÉROOM</span>
           <h3>Notifications</h3>
           <p>{unreadCount ? `${unreadCount} unread notification${unreadCount===1?'':'s'}` : 'You are all caught up.'}</p>
         </div>
@@ -1119,6 +1133,12 @@ function Status({value}){
   );
 }
 
+function roomCapacityLabel(room) {
+  const isClassroom = String(room?.type || '').trim().toLowerCase() === 'classroom';
+  if (isClassroom) return `${Number(room?.capacity) > 0 ? Number(room.capacity) : 55} students`;
+  return room?.capacity != null ? `${Number(room.capacity)} people` : 'Capacity not listed';
+}
+
 
 /* ============================================================
    OVERVIEW
@@ -1148,7 +1168,7 @@ function Overview({
 
   return (
     <div className="page reference-dashboard">
-      <div className="welcome reference-welcome">
+      <div className="welcome reference-welcome" data-guide-target="dashboard-overview">
         <div>
           <span className="eyebrow">CAMPUS WORKSPACE</span>
           <h2>{`Good ${manilaCurrentMinutes() < 12*60 ? 'morning' : manilaCurrentMinutes() < 18*60 ? 'afternoon' : 'evening'}`}</h2>
@@ -1257,7 +1277,7 @@ function AdminDashboard({
   return (
     <div className="page admin-page">
 
-      <section className="admin-welcome admin-campus-welcome">
+      <section className="admin-welcome admin-campus-welcome" data-guide-target="dashboard-overview">
         <div className="admin-welcome-copy">
           <span className="eyebrow">ADMINISTRATION</span>
           <h2>Operations control center</h2>
@@ -1400,7 +1420,7 @@ function AdminDashboard({
                 <div className="admin-room-status-icon"><DoorOpen/></div>
                 <div>
                   <b>{room.name}</b>
-                  <span>{room.building} · {room.capacity ? `${room.capacity} seats` : 'Capacity not listed'}</span>
+                  <span>{room.building} · {roomCapacityLabel(room)}</span>
                 </div>
                 <Status value={room.status}/>
               </div>
@@ -1611,6 +1631,35 @@ function groupRoomsByBuilding(rooms=[]){
     ]);
 }
 
+const SCHOOL_BUILDING_FLOOR_ORDER = ['Ground Floor', 'Second Floor', 'Third Floor', 'Floor not specified'];
+
+function schoolBuildingFloor(room) {
+  if (String(room.floor || '').trim()) return String(room.floor).trim();
+  const name = String(room.name || '').trim();
+  let match = name.match(/(?:School Building\s+)?Room\s+(\d+)/i);
+  if (match) {
+    const number = Number(match[1]);
+    if (number >= 1 && number <= 6) return 'Ground Floor';
+    if (number >= 7 && number <= 10) return 'Second Floor';
+    if (number >= 11 && number <= 15) return 'Third Floor';
+  }
+  match = name.match(/Consultation Room\s*(\d+)/i);
+  if (match) return Number(match[1]) <= 2 ? 'Ground Floor' : 'Second Floor';
+  return 'Floor not specified';
+}
+
+function groupSchoolRoomsByFloor(rooms=[]) {
+  const groups = new Map(SCHOOL_BUILDING_FLOOR_ORDER.map(floor => [floor, []]));
+  rooms.forEach(room => {
+    const floor = schoolBuildingFloor(room);
+    if (!groups.has(floor)) groups.set(floor, []);
+    groups.get(floor).push(room);
+  });
+  return [...groups.entries()]
+    .filter(([, items]) => items.length)
+    .map(([floor, items]) => [floor, items.sort(naturalRoomSort)]);
+}
+
 /* ============================================================
    ROOMS
    ============================================================ */
@@ -1693,6 +1742,8 @@ function Rooms({
   const isAvailableNow=room=>{
     const facilityStatus=String(room.status||'AVAILABLE').toUpperCase();
 
+    if(room.scheduleConfigured===false || facilityStatus==='SCHEDULE NOT CONFIGURED') return false;
+
     if(['MAINTENANCE','INACTIVE','CLOSED','DISABLED','UNAVAILABLE'].includes(facilityStatus))
       return false;
 
@@ -1743,7 +1794,7 @@ function Rooms({
 
   const filteredRooms=buildingRooms.filter(room=>
     (type==='ALL'||room.type===type) &&
-    `${room.name||''} ${room.building||''} ${room.type||''} ${room.description||''}`
+    `${room.name||''} ${room.building||''} ${room.type||''} ${room.description||''} ${room.floor||''} ${room.locationDescription||''}`
       .toLowerCase()
       .includes(q.toLowerCase())
   );
@@ -1787,7 +1838,7 @@ function Rooms({
   return (
     <div className="page room-browser-page">
 
-      <div className="page-heading">
+      <div className="page-heading" data-guide-target="rooms-heading">
         <div>
           <span className="eyebrow">FACILITIES</span>
           <h2>Available Rooms</h2>
@@ -1807,7 +1858,7 @@ function Rooms({
 
       {!selectedBuilding ? (
         <>
-          <div className="room-browser-toolbar">
+          <div className="room-browser-toolbar" data-guide-target="rooms-search">
             <div className="search-box">
               <Search/>
               <input
@@ -1820,7 +1871,7 @@ function Rooms({
           </div>
 
           {visibleBuildings.length ? (
-            <div className="building-picker-grid">
+            <div className="building-picker-grid" data-guide-target="rooms-building-picker">
               {visibleBuildings.map(buildingName=>{
                 const count=displayRooms.filter(
                   room=>String(room.building||'')===buildingName
@@ -1866,7 +1917,7 @@ function Rooms({
         </>
       ) : (
         <>
-          <div className="room-browser-toolbar room-browser-toolbar-selected">
+          <div className="room-browser-toolbar room-browser-toolbar-selected" data-guide-target="rooms-search">
 
             <button
               type="button"
@@ -1952,7 +2003,7 @@ function Rooms({
                       <b>{room.name}</b>
                       <small>
                         {room.building}
-                        {room.capacity!=null?` · ${room.capacity} seats`:''}
+                        {(String(room.type||'').trim().toLowerCase()==='classroom' || room.capacity!=null) ? ` · ${roomCapacityLabel(room)}` : ''}
                       </small>
                     </span>
 
@@ -1975,16 +2026,29 @@ function Rooms({
           </section>
 
           {filteredRooms.length ? (
-            <div className="room-grid room-grid-with-images">
-              {filteredRooms.map(room=>(
-                <RoomCard
-                  key={room.id}
-                  room={room}
-                  focused={Number(focusRoomId)===Number(room.id)}
-                  onBook={()=>onBook(room)}
-                />
-              ))}
-            </div>
+            selectedBuilding.toLowerCase() === 'school building' ? (
+              <div className="school-floor-groups">
+                {groupSchoolRoomsByFloor(filteredRooms).map(([floor, floorRooms]) => (
+                  <section className="school-floor-section" key={floor}>
+                    <div className="school-floor-heading">
+                      <div><span className="eyebrow">SCHOOL BUILDING</span><h3>{floor}</h3></div>
+                      <span>{floorRooms.length} {floorRooms.length === 1 ? 'facility' : 'facilities'}</span>
+                    </div>
+                    <div className="room-grid room-grid-with-images">
+                      {floorRooms.map(room=>(
+                        <RoomCard key={room.id} room={room} focused={Number(focusRoomId)===Number(room.id)} onBook={()=>onBook(room)}/>
+                      ))}
+                    </div>
+                  </section>
+                ))}
+              </div>
+            ) : (
+              <div className="room-grid room-grid-with-images">
+                {filteredRooms.map(room=>(
+                  <RoomCard key={room.id} room={room} focused={Number(focusRoomId)===Number(room.id)} onBook={()=>onBook(room)}/>
+                ))}
+              </div>
+            )
           ) : (
             <Empty
               icon={Search}
@@ -2007,7 +2071,8 @@ function Rooms({
    ============================================================ */
 
 function RoomCard({room,onBook,focused=false}){
-  const unavailable=room.status==='OCCUPIED'||room.status==='UNAVAILABLE';
+  const scheduleMissing = room.scheduleConfigured === false || room.status === 'SCHEDULE NOT CONFIGURED';
+  const unavailable=scheduleMissing||room.status==='OCCUPIED'||room.status==='UNAVAILABLE';
 
   return (
     <article
@@ -2021,6 +2086,7 @@ function RoomCard({room,onBook,focused=false}){
           <Building2/>
           {room.building}
         </span>
+        {(room.floor || room.locationDescription) && <div className="room-location-details">{room.floor && <span>{room.floor}</span>}{room.locationDescription && <span><MapPin/>{room.locationDescription}</span>}</div>}
 
         <div className="room-card-title-row">
           <h3>{room.name}</h3>
@@ -2030,8 +2096,8 @@ function RoomCard({room,onBook,focused=false}){
         {room.description&&<p>{room.description}</p>}
 
         <div className="room-meta">
-          {room.capacity!=null&&(
-            <span><Users/>{room.capacity} seats</span>
+          {(room.capacity!=null || String(room.type||'').trim().toLowerCase()==='classroom')&&(
+            <span><Users/>{roomCapacityLabel(room)}</span>
           )}
 
           {room.type&&(
@@ -2054,7 +2120,7 @@ function RoomCard({room,onBook,focused=false}){
         disabled={unavailable}
         onClick={onBook}
       >
-        {room.status==='OCCUPIED'
+        {scheduleMissing ? 'Schedule not configured' : room.status==='OCCUPIED'
           ? 'Currently occupied'
           : room.status==='UNAVAILABLE'
             ? 'Currently unavailable'
@@ -2094,6 +2160,9 @@ function ReservationModal({
   });
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
+  const [duplicateConflicts,setDuplicateConflicts]=useState([]);
+  const isClassroom = String(room?.type || '').trim().toLowerCase() === 'classroom';
+  const effectiveCapacity = isClassroom ? 55 : (room?.capacity == null ? null : Number(room.capacity));
   const [schedule,setSchedule]=useState({weekly:[],reservations:[]});
   const [scheduleSegments,setScheduleSegments]=useState([]);
   const [scheduleLoading,setScheduleLoading]=useState(false);
@@ -2118,7 +2187,10 @@ function ReservationModal({
     });
   };
 
-  const set=(k,v)=>setForm(f=>({...f,[k]:v}));
+  const set=(k,v)=>{
+    setForm(f=>({...f,[k]:v}));
+    if(duplicateConflicts.length) setDuplicateConflicts([]);
+  };
 
   const parseScheduleTime=value=>{
     const text=String(value||'').trim();
@@ -2297,6 +2369,52 @@ const availability = useMemo(() => {
     };
   }
 
+  const overlaps = (start, end) =>
+    Number.isFinite(start) && Number.isFinite(end) &&
+    requestedStart < end && start < requestedEnd;
+
+  const weeklyConflict = schedule.weekly.find(item =>
+    overlaps(parseScheduleTime(item.startTime), parseScheduleTime(item.endTime))
+  );
+
+  const activeRoomReservations = schedule.reservations.filter(item =>
+    ['PENDING', 'APPROVED'].includes(String(item.status || '').toUpperCase()) &&
+    overlaps(
+      parseScheduleTime(String(item.timeSlot || '').split(/\\s*(?:-|–|—|to)\\s*/i)[0]),
+      parseScheduleTime(String(item.timeSlot || '').split(/\\s*(?:-|–|—|to)\\s*/i)[1])
+    )
+  );
+
+  const isOwnReservation = item =>
+    Number(item.userId) === Number(user?.id) ||
+    (!item.userId && String(item.userEmail || '').toLowerCase() === String(user?.email || '').toLowerCase());
+
+  const otherRequesterConflict = activeRoomReservations.find(item => !isOwnReservation(item));
+  const ownReservationConflict = String(user?.role || '').toLowerCase() === 'teacher'
+    ? activeRoomReservations.find(isOwnReservation)
+    : null;
+
+  if (weeklyConflict || otherRequesterConflict) {
+    const conflict = scheduleBlocks.find(block =>
+      requestedStart < block.end && block.start < requestedEnd
+    );
+    return {
+      state: 'UNAVAILABLE',
+      message: weeklyConflict
+        ? 'This room has a scheduled class during the selected time.'
+        : `This room is ${otherRequesterConflict.status === 'PENDING' ? 'pending' : 'occupied'} during the selected time.`,
+      conflict
+    };
+  }
+
+  if (ownReservationConflict) {
+    return {
+      state: 'DUPLICATE',
+      message: 'You already have an active reservation during this time. Review it before continuing.',
+      conflict: ownReservationConflict
+    };
+  }
+
   const conflict = scheduleBlocks.find(block =>
     requestedStart < block.end &&
     block.start < requestedEnd
@@ -2347,88 +2465,95 @@ const availability = useMemo(() => {
     setError('');
   };
 
-  const submit = async e => {
-  e.preventDefault();
-  setError('');
+  const submit = async (e, confirmDuplicateConflict = false) => {
+    e?.preventDefault?.();
+    setError('');
 
-  const a = parseTime(form.startTime);
-  const b = parseTime(form.endTime);
+    const a = parseTime(form.startTime);
+    const b = parseTime(form.endTime);
+    const attendeeCount = Number(form.attendees);
 
-  if (
-    !Number.isFinite(a) ||
-    !Number.isFinite(b) ||
-    b - a < 15
-  ) {
-    setError(
-      'End time must be later than start time and the reservation must be at least 15 minutes.'
-    );
-    return;
-  }
+    if (!Number.isFinite(a) || !Number.isFinite(b) || b - a < 15) {
+      setError('End time must be later than start time. Reservations must be at least 15 minutes.');
+      return;
+    }
 
-  if (!isWithinReservationWindow(a, b)) {
-    setError(RESERVATION_WINDOW_MESSAGE);
-    return;
-  }
+    if (!isWithinReservationWindow(a, b)) {
+      setError(RESERVATION_WINDOW_MESSAGE);
+      return;
+    }
 
-  if (scheduleError === RESERVATION_WINDOW_SYNC_ERROR) {
-    setError(RESERVATION_WINDOW_SYNC_ERROR);
-    return;
-  }
+    if (scheduleError === RESERVATION_WINDOW_SYNC_ERROR) {
+      setError(RESERVATION_WINDOW_SYNC_ERROR);
+      return;
+    }
 
-  if (
-    room.capacity != null &&
-    Number(room.capacity) > 0 &&
-    Number(form.attendees) > Number(room.capacity)
-  ) {
-    setError(`This room holds up to ${room.capacity} people.`);
-    return;
-  }
+    if (!Number.isFinite(attendeeCount) || attendeeCount < 1) {
+      setError(isClassroom ? 'Enter a whole number of students from 1 to 55.' : 'Enter at least one attendee.');
+      return;
+    }
 
-  if (availability.state === 'UNAVAILABLE') {
-    setError(availability.message);
-    return;
-  }
+    if (isClassroom && (!Number.isInteger(attendeeCount) || attendeeCount > 55)) {
+      setError('This classroom can accommodate a maximum of 55 students. Please reduce the number of students or select another suitable facility.');
+      return;
+    }
 
-  setBusy(true);
+    if (!isClassroom && effectiveCapacity && attendeeCount > effectiveCapacity) {
+      setError(`This facility can accommodate up to ${effectiveCapacity} people.`);
+      return;
+    }
 
-  try {
-    const created = await api('/api/reservations', {
-      method: 'POST',
-      body: JSON.stringify({
-        userName: user.name,
-        userEmail: user.email,
-        userRole: user.role,
-        orgName: form.orgName,
-        facilityId: room.id,
-        roomName: room.name,
-        building: room.building,
-        date: form.date,
-        timeSlot: `${form.startTime} - ${form.endTime}`,
-        attendees: Number(form.attendees),
-        purpose: form.purpose,
-        eventType: form.eventType,
-        priority: user.role === 'teacher'
-      })
-    });
+    if (availability.state === 'UNAVAILABLE') {
+      setError(availability.message);
+      return;
+    }
 
-    onCreated(created);
-  } catch (e) {
-    setError(e.message);
+    setBusy(true);
 
     try {
-      const fresh = await api(
-        `/api/room-schedule?facilityId=${encodeURIComponent(room.id)}&date=${encodeURIComponent(form.date)}`
-      );
-
-      setSchedule({
-        weekly: fresh.weekly || [],
-        reservations: fresh.reservations || []
+      const created = await api('/api/reservations', {
+        method: 'POST',
+        body: JSON.stringify({
+          orgName: form.orgName,
+          facilityId: room.id,
+          roomName: room.name,
+          building: room.building,
+          date: form.date,
+          timeSlot: `${form.startTime} - ${form.endTime}`,
+          attendees: attendeeCount,
+          purpose: form.purpose,
+          eventType: form.eventType,
+          priority: user.role === 'teacher',
+          confirmDuplicateConflict
+        })
       });
-    } catch {}
-  } finally {
-    setBusy(false);
-  }
-};
+
+      setDuplicateConflicts([]);
+      onCreated(created);
+    } catch (e) {
+      if (e.data?.code === 'DUPLICATE_RESERVATION_WARNING') {
+        setDuplicateConflicts(Array.isArray(e.data.conflicts) ? e.data.conflicts : []);
+        setError('');
+        return;
+      }
+
+      setError(e.message);
+
+      try {
+        const fresh = await api(
+          `/api/room-schedule?facilityId=${encodeURIComponent(room.id)}&date=${encodeURIComponent(form.date)}`
+        );
+
+        setSchedule({
+          weekly: fresh.weekly || [],
+          reservations: fresh.reservations || []
+        });
+      } catch {}
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const boundedScheduleSegments = scheduleSegments
   .map(segment => ({
     ...segment,
@@ -2482,7 +2607,7 @@ const visualBlocks = scheduleError
             <h2>{room.name}</h2>
             <p>
               {room.building}
-              {room.capacity!=null?` · ${room.capacity} seats`:''}
+              {isClassroom ? ' · Capacity: 55 students' : (effectiveCapacity != null ? ` · ${effectiveCapacity} people` : '')}
               {room.type?` · ${room.type}`:''}
             </p>
           </div>
@@ -2495,7 +2620,20 @@ const visualBlocks = scheduleError
             <label>Organization / department<input value={form.orgName} onChange={e=>set('orgName',e.target.value)} required/></label>
             <label>Event type<select value={form.eventType} onChange={e=>set('eventType',e.target.value)}><option>Academic Lecture</option><option>Departmental Exam</option><option>Meeting</option><option>Training / Workshop</option><option>School Event</option><option>Other</option></select></label>
             <label>Date<input type="date" value={form.date} onChange={e=>set('date',e.target.value)} required/></label>
-            <label>Attendees<input type="number" min="1" max={room.capacity||undefined} value={form.attendees} onChange={e=>set('attendees',e.target.value)} required/></label>
+            <label>
+              {isClassroom ? 'Number of Students' : 'Attendees'}
+              <input
+                type="number"
+                min="1"
+                max={effectiveCapacity || undefined}
+                step="1"
+                inputMode="numeric"
+                value={form.attendees}
+                onChange={e=>set('attendees',e.target.value)}
+                required
+              />
+              {isClassroom && <small className="field-help">Classroom capacity: 55 students. Enter a whole number.</small>}
+            </label>
             <label>Start time<input value={form.startTime} onChange={e=>set('startTime',e.target.value)} placeholder="09:00 AM" required/></label>
             <label>End time<input value={form.endTime} onChange={e=>set('endTime',e.target.value)} placeholder="10:00 AM" required/></label>
             <label className="span-2">Purpose<textarea value={form.purpose} onChange={e=>set('purpose',e.target.value)} placeholder="What will the room be used for?" required/></label>
@@ -2504,10 +2642,37 @@ const visualBlocks = scheduleError
               <div><span className="eyebrow">RESERVATION SUMMARY</span><h3>{room.building} · {room.name}</h3></div>
               <div className="reservation-summary-grid"><span><small>Date</small><b>{dateLabel}</b></span><span><small>Time</small><b>{form.startTime} – {form.endTime}</b></span></div>
               <div className={`reservation-availability-result ${availability.state.toLowerCase()}`} role="status">
-                {availability.state==='AVAILABLE'?<CheckCircle2/>:availability.state==='UNAVAILABLE'?<XCircle/>:<Clock3/>}
-                <div><b>{availability.state==='AVAILABLE'?'Available':availability.state==='UNAVAILABLE'?'Unavailable':availability.state==='LOADING'?'Checking availability…':'Availability check'}</b><span>{availability.message}</span></div>
+                {availability.state==='AVAILABLE'?<CheckCircle2/>:availability.state==='UNAVAILABLE'?<XCircle/>:availability.state==='DUPLICATE'?<AlertTriangle/>:<Clock3/>}
+                <div><b>{availability.state==='AVAILABLE'?'Available':availability.state==='UNAVAILABLE'?'Unavailable':availability.state==='DUPLICATE'?'Existing reservation detected':availability.state==='LOADING'?'Checking availability…':'Availability check'}</b><span>{availability.message}</span></div>
               </div>
             </div>
+
+            {duplicateConflicts.length > 0 && (
+              <section className="reroom-duplicate-warning span-2" role="alert">
+                <div className="reroom-duplicate-warning-heading">
+                  <AlertTriangle size={19}/>
+                  <div>
+                    <b>Existing reservation detected</b>
+                    <span>You already have an active reservation that overlaps this request.</span>
+                  </div>
+                </div>
+                <div className="reroom-duplicate-conflicts">
+                  {duplicateConflicts.map(conflict => (
+                    <article key={conflict.dbId}>
+                      <b>{conflict.building} · {conflict.roomName}</b>
+                      <span>{prettyDate(conflict.date)} · {conflict.timeSlot}</span>
+                      <small>{conflict.status} · {conflict.conflictType === 'SAME_ROOM' ? 'Same room' : 'Another room'}</small>
+                    </article>
+                  ))}
+                </div>
+                <div className="modal-actions">
+                  <button type="button" className="outline-btn" onClick={()=>setDuplicateConflicts([])} disabled={busy}>Go back / review existing reservation</button>
+                  <button type="button" className="primary-btn" onClick={()=>submit(null, true)} disabled={busy}>
+                    {busy ? 'Submitting…' : 'Continue with request'} <Send/>
+                  </button>
+                </div>
+              </section>
+            )}
 
             <div className="modal-actions span-2">
               <button type="button" className="outline-btn" onClick={handleClose}>Cancel</button>
@@ -2762,7 +2927,7 @@ const operatingEnd = RESERVATION_WINDOW_END_MINUTES;
   return (
     <div className="page">
 
-      <div className="page-heading">
+      <div className="page-heading" data-guide-target="calendar-heading">
 
         <div>
           <span className="eyebrow">
@@ -2798,7 +2963,7 @@ const operatingEnd = RESERVATION_WINDOW_END_MINUTES;
         </section>
       )}
 
-      <section className="monthly-calendar-card">
+      <section className="monthly-calendar-card" data-guide-target="calendar-month">
 
         <div className="monthly-calendar-header">
           <button
@@ -2977,7 +3142,7 @@ const operatingEnd = RESERVATION_WINDOW_END_MINUTES;
                       <div className="calendar-room-availability-info">
                         <b>{room._displayName}</b>
                         <span>
-                          {room.capacity!=null?`${room.capacity} seats`:'Capacity not listed'}
+                          {roomCapacityLabel(room)}
                           {room.type?` · ${room.type}`:''}
                         </span>
                       </div>
@@ -3118,7 +3283,7 @@ function Reservations({
     const r=list.find(x=>x.id===selected) || reservations.find(x=>x.id===selected);
     if(r){
       return (
-        <div className="page">
+        <div className="page" data-guide-target="reservations-heading">
           <button className="back-btn" onClick={()=>setSelected(null)}>
             <ChevronLeft/>
             Back to reservations
@@ -3137,7 +3302,7 @@ function Reservations({
   if(!isAdmin){
     return (
       <div className="page my-reservations-page">
-        <div className="page-heading">
+        <div className="page-heading" data-guide-target="reservations-heading">
           <div>
             <span className="eyebrow">RESERVATION STATUS</span>
             <h2>My reservations</h2>
@@ -3149,7 +3314,7 @@ function Reservations({
           </button>
         </div>
 
-        <section className="reservation-status-grid">
+        <section className="reservation-status-grid" data-guide-target="reservations-statuses">
           <button className={`reservation-status-card pending ${status==='PENDING'?'active':''}`} onClick={()=>setStatus(status==='PENDING'?'ALL':'PENDING')}>
             <span className="reservation-status-icon"><Clock3/></span>
             <span><b>{pending.length}</b><small>Pending</small></span>
@@ -3183,7 +3348,7 @@ function Reservations({
               {upcoming.slice(0,4).map(r=>(
                 <button className="upcoming-reservation-card" key={r.id} onClick={()=>setSelected(r.id)}>
                   <RoomImage
-                    room={{id:r.facilityId,name:r.roomName,building:r.building}}
+                    room={{id:r.facilityId,name:r.roomName,building:r.building,imageUrl:r.imageUrl}}
                     className="reservation-list-room-photo"
                   />
                   <div className="upcoming-main">
@@ -3210,7 +3375,7 @@ function Reservations({
           )}
         </section>
 
-        <div className="filters reservation-filters">
+        <div className="filters reservation-filters" data-guide-target="reservations-filters">
           <div className="search-box">
             <Search/>
             <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search room, building, purpose…" />
@@ -3238,7 +3403,7 @@ function Reservations({
             {list.map(r=>(
               <button className="reservation-history-card" key={r.id} onClick={()=>setSelected(r.id)}>
                 <RoomImage
-                  room={{id:r.facilityId,name:r.roomName,building:r.building}}
+                  room={{id:r.facilityId,name:r.roomName,building:r.building,imageUrl:r.imageUrl}}
                   className="reservation-list-room-photo"
                 />
                 <div className="reservation-history-main">
@@ -3272,7 +3437,7 @@ function Reservations({
 
   return (
     <div className="page">
-      <div className="page-heading">
+      <div className="page-heading" data-guide-target="reservations-heading">
         <div>
           <span className="eyebrow">TRACKER</span>
           <h2>All reservations</h2>
@@ -3284,7 +3449,7 @@ function Reservations({
         </button>
       </div>
 
-      <div className="filters">
+      <div className="filters" data-guide-target="reservations-filters">
         <div className="search-box">
           <Search/>
           <input value={q} onChange={e=>setQ(e.target.value)} placeholder="Search reference, room, organization…" />
@@ -3338,7 +3503,7 @@ function ReservationDetail({
       <div className="detail-head">
 
         <RoomImage
-          room={{id:r.facilityId,name:r.roomName,building:r.building}}
+          room={{id:r.facilityId,name:r.roomName,building:r.building,imageUrl:r.imageUrl}}
           className="reservation-detail-room-photo"
         />
 
@@ -3389,7 +3554,7 @@ function ReservationDetail({
         </div>
 
         <div>
-          <span>Attendees</span>
+          <span>{String(r.facilityType||'').trim().toLowerCase()==='classroom'?'Students':'Attendees'}</span>
           <b>{r.attendees}</b>
         </div>
 
@@ -3485,6 +3650,16 @@ function Requests({
 }){
 
   const [filter,setFilter]=useState('PENDING');
+  const [duplicateApproval,setDuplicateApproval]=useState(null);
+
+  const reviewExistingReservation = conflict => {
+    if (!conflict) return;
+    setDuplicateApproval(null);
+    setFilter(String(conflict.status || 'PENDING').toUpperCase());
+    requestAnimationFrame(() => {
+      document.getElementById(`orgroom-request-${conflict.dbId}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  };
 
   useEffect(()=>{
     if(!focusId) return;
@@ -3502,7 +3677,7 @@ function Requests({
   return (
     <div className="page">
 
-      <div className="page-heading">
+      <div className="page-heading" data-guide-target="request-review-heading">
 
         <div>
 
@@ -3523,7 +3698,7 @@ function Requests({
       </div>
 
 
-      <div className="request-tabs">
+      <div className="request-tabs" data-guide-target="request-review-queue">
 
         {['PENDING','APPROVED','REJECTED','CANCELLED','ALL'].map(x=>(
           <button
@@ -3565,7 +3740,7 @@ function Requests({
             <div className="request-main">
 
               <RoomImage
-                room={{id:r.facilityId,name:r.roomName,building:r.building}}
+                room={{id:r.facilityId,name:r.roomName,building:r.building,imageUrl:r.imageUrl}}
                 className="admin-request-room-photo"
               />
 
@@ -3586,15 +3761,35 @@ function Requests({
                 </div>
 
                 <span>
-                  {r.building} · {prettyDate(r.date)} · {r.timeSlot} · {r.attendees} attendees
+                  {r.building} · {prettyDate(r.date)} · {r.timeSlot} · {r.attendees} {String(r.facilityType||'').trim().toLowerCase()==='classroom'?'students':'attendees'}
                 </span>
 
                 <small>
                   <b>Purpose:</b> {r.purpose}
                 </small>
 
+                {r.duplicateConflictFlag && r.duplicateConflictDetails?.length > 0 && (
+                  <section className="reroom-admin-duplicate-warning" role="alert" aria-label="Duplicate booking warning">
+                    <div className="reroom-admin-duplicate-heading">
+                      <AlertTriangle size={18}/>
+                      <div><b>Duplicate booking warning</b><span>This Teacher already has an active reservation during part of this period.</span></div>
+                    </div>
+                    <div className="reroom-admin-duplicate-list">
+                      {r.duplicateConflictDetails.map(conflict => (
+                        <article key={conflict.dbId || conflict.reservationId}>
+                          <b>{conflict.requesterName || r.userName} · {conflict.building} — {conflict.roomName}</b>
+                          <span>{prettyDate(conflict.date)} · {conflict.timeSlot}</span>
+                          <small>{conflict.status} · {conflict.conflictType === 'SAME_ROOM' ? 'Same room' : 'Another room'}</small>
+                          <button type="button" className="reroom-review-link" onClick={()=>reviewExistingReservation(conflict)}>Review existing reservation</button>
+                        </article>
+                      ))}
+                    </div>
+                    <small className="reroom-admin-new-request"><b>New request:</b> {r.building} — {r.roomName} · {prettyDate(r.date)} · {r.timeSlot}</small>
+                  </section>
+                )}
+
                 {r.status!=='PENDING' && r.decisionSource==='SYSTEM_AUTO_APPROVAL' && (
-                  <small className="request-decision-line"><b>Approval source:</b> ORGROOM System · Automatic approval{r.decisionAt ? ` · ${formatManilaDateTime(r.decisionAt)}` : ''}</small>
+                  <small className="request-decision-line"><b>Approval source:</b> RÉROOM System · Automatic approval{r.decisionAt ? ` · ${formatManilaDateTime(r.decisionAt)}` : ''}</small>
                 )}
                 {r.decisionByName && r.status!=='PENDING' && r.decisionSource!=='SYSTEM_AUTO_APPROVAL' && (
                   <small className="request-decision-line">
@@ -3607,11 +3802,11 @@ function Requests({
             </div>
 
 
-            <div className="request-actions">
+            <div className="request-actions" data-guide-target="request-review-actions">
               {r.status==='PENDING' && isOwnRequest && <span className="request-self-note">You submitted this request</span>}
               {r.status==='PENDING' && !canReview && !isOwnRequest && requesterRole==='ADMIN' && !superAdmin && <span className="request-self-note">Awaiting Super Admin review</span>}
               {r.status==='PENDING' && canReview && <>
-                <button className="approve-btn" onClick={()=>onDecision(r,'APPROVED')}><Check/>Approve</button>
+                <button className="approve-btn" onClick={()=>r.duplicateConflictFlag ? setDuplicateApproval(r) : onDecision(r,'APPROVED')}><Check/>Approve</button>
                 <button className="reject-btn" onClick={()=>onDecision(r,'REJECTED')}><X/>Reject</button>
               </>}
               {superAdmin && <>
@@ -3635,6 +3830,36 @@ function Requests({
         />
       )}
 
+      {duplicateApproval && (
+        <div className="reroom-approval-backdrop" role="presentation" onMouseDown={event=>{if(event.target===event.currentTarget)setDuplicateApproval(null);}}>
+          <section className="reroom-approval-dialog" role="dialog" aria-modal="true" aria-labelledby="reroom-duplicate-approval-title">
+            <div className="reroom-approval-dialog-icon"><AlertTriangle size={22}/></div>
+            <span className="eyebrow">REVIEW REQUIRED</span>
+            <h3 id="reroom-duplicate-approval-title">Confirm reservation approval</h3>
+            <p>This request has a possible duplicate or scheduling conflict. The Teacher already has an active reservation during this period.</p>
+            <div className="reroom-approval-request-summary">
+              <b>{duplicateApproval.userName}</b>
+              <span>New request: {duplicateApproval.building} — {duplicateApproval.roomName}</span>
+              <span>{prettyDate(duplicateApproval.date)} · {duplicateApproval.timeSlot}</span>
+            </div>
+            <div className="reroom-admin-duplicate-list">
+              {(duplicateApproval.duplicateConflictDetails || []).map(conflict=>(
+                <article key={conflict.dbId || conflict.reservationId}>
+                  <b>Existing: {conflict.building} — {conflict.roomName}</b>
+                  <span>{prettyDate(conflict.date)} · {conflict.timeSlot}</span>
+                  <small>{conflict.status} · {conflict.conflictType === 'SAME_ROOM' ? 'Same room' : 'Another room'}</small>
+                  <button type="button" className="reroom-review-link" onClick={()=>reviewExistingReservation(conflict)}>Review existing reservation</button>
+                </article>
+              ))}
+            </div>
+            <div className="reroom-approval-dialog-actions">
+              <button type="button" className="outline-btn" onClick={()=>setDuplicateApproval(null)}>Cancel</button>
+              <button type="button" className="approve-btn" onClick={async()=>{const current=duplicateApproval; const result=await onDecision(current,'APPROVED',true); if(result!==false)setDuplicateApproval(null);}}>Confirm approval</button>
+            </div>
+          </section>
+        </div>
+      )}
+
     </div>
   );
 }
@@ -3646,7 +3871,9 @@ function Requests({
 
 function Profile({
   user,
-  onLogout
+  onLogout,
+  onStartGuide,
+  onboardingPreferenceError=''
 }){
 
   return (
@@ -3665,7 +3892,7 @@ function Profile({
           </h2>
 
           <p>
-            Your ORGROOM account details.
+            Your RÉROOM account details.
           </p>
 
         </div>
@@ -3682,7 +3909,7 @@ function Profile({
       </div>
 
 
-      <section className="profile-hero">
+      <section className="profile-hero" data-guide-target="profile-hero">
 
         <div className="profile-avatar">
           {initials(user.name)}
@@ -3817,6 +4044,20 @@ function Profile({
 
       </div>
 
+      <section className="panel onboarding-start-panel" data-guide-target="getting-started" aria-label="Getting started">
+        <div className="onboarding-start-copy">
+          <span className="onboarding-start-icon"><Sparkles size={19}/></span>
+          <span>
+            <b>Getting Started</b>
+            <small>Need help using RÉROOM? Choose a short guide for any section available to your account.</small>
+          </span>
+        </div>
+        <button type="button" className="outline-btn" onClick={onStartGuide}>
+          <BookOpen size={16}/> View Guides
+        </button>
+        {onboardingPreferenceError && <small className="onboarding-start-error" role="status">{onboardingPreferenceError}</small>}
+      </section>
+
     </div>
   );
 }
@@ -3900,13 +4141,18 @@ function EditModal({
 
 
           <label>
-            Attendees
+            {String(reservation.facilityType||'').trim().toLowerCase()==='classroom'?'Number of Students':'Attendees'}
 
             <input
               type="number"
+              min="1"
+              max={String(reservation.facilityType||'').trim().toLowerCase()==='classroom'?55:undefined}
+              step="1"
+              inputMode="numeric"
               value={form.attendees}
               onChange={e=>set('attendees',e.target.value)}
             />
+            {String(reservation.facilityType||'').trim().toLowerCase()==='classroom' && <small className="field-help">Classroom capacity: 55 students.</small>}
           </label>
 
 
@@ -4133,7 +4379,7 @@ function RoomUsageCheck({user,requestConfirmation}){
 
   return (
     <div className="page room-usage-page">
-      <div className="page-heading room-usage-heading">
+      <div className="page-heading room-usage-heading" data-guide-target="room-usage-heading">
         <div>
           <span className="eyebrow">ADMIN MONITORING</span>
           <h2>Room Usage Check</h2>
@@ -4144,7 +4390,7 @@ function RoomUsageCheck({user,requestConfirmation}){
         </button>
       </div>
 
-      <section className="room-usage-datebar panel">
+      <section className="room-usage-datebar panel" data-guide-target="room-usage-datebar">
         <button className="icon-btn" onClick={()=>moveDay(-1)} aria-label="Previous day"><ChevronLeft/></button>
         <button className="usage-today-btn" onClick={()=>{
           setDate(manilaTodayISO());
@@ -4163,7 +4409,7 @@ function RoomUsageCheck({user,requestConfirmation}){
         <div className="usage-summary-card not-used"><span><XCircle/></span><b>{summary.notUsed}</b><small>Marked Not Used</small></div>
       </section>
 
-      <section className="room-usage-toolbar panel">
+      <section className="room-usage-toolbar panel" data-guide-target="room-usage-toolbar">
         <div className="usage-search"><Search/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search room, requester, or purpose…"/></div>
         <label><span>Building</span><select value={building} onChange={e=>setBuilding(e.target.value)}><option value="ALL">All Buildings</option>{buildings.map(b=><option key={b} value={b}>{b}</option>)}</select></label>
         <label><span>Status</span><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="ALL">All</option><option value="NOW">Now</option><option value="UPCOMING">Upcoming</option><option value="CHECKED_IN">Checked In</option><option value="NOT_USED">Not Used</option><option value="NOT_CHECKED">Not Checked</option><option value="COMPLETED">Completed</option></select></label>
@@ -4189,7 +4435,8 @@ function RoomUsageCheck({user,requestConfirmation}){
                             room={{
                               id:record.reservation.facilityId,
                               name:record.reservation.roomName,
-                              building:record.reservation.building
+                              building:record.reservation.building,
+                              imageUrl:record.reservation.imageUrl
                             }}
                             className="usage-room-photo"
                           />
@@ -4316,7 +4563,7 @@ function UserManagement({initialSearch='',currentUser}){
 
   return (
     <div className="page user-management-page">
-      <div className="page-head"><div><span className="eyebrow">{actorIsSuperAdmin?'SUPER ADMIN':'ADMIN'} ONLY</span><h2>User Management</h2><p>{actorIsSuperAdmin?'Create and manage Teacher and Admin accounts. Super Admin accounts are protected from routine account changes.':'Create and manage Teacher accounts only.'}</p></div></div>
+      <div className="page-head" data-guide-target="user-management-heading"><div><span className="eyebrow">{actorIsSuperAdmin?'SUPER ADMIN':'ADMIN'} ONLY</span><h2>User Management</h2><p>{actorIsSuperAdmin?'Create and manage Teacher and Admin accounts. Super Admin accounts are protected from routine account changes.':'Create and manage Teacher accounts only.'}</p></div></div>
       <section className="account-capacity-panel" aria-live="polite">
         <div className="account-capacity-copy">
           <strong>{capacity?`${capacity.currentCount} / ${capacity.maxAccounts} Accounts Used`:'Loading account capacity…'}</strong>
@@ -4328,17 +4575,17 @@ function UserManagement({initialSearch='',currentUser}){
       {error&&<div className="alert danger"><CircleAlert/>{error}</div>}
       {info&&<div className="alert success"><CheckCircle2/>{info}</div>}
       <div className="user-management-grid">
-        <section className="panel user-create-panel">
+        <section className="panel user-create-panel" data-guide-target="user-management-create">
           <div className="panel-head"><div><h3>Create account</h3><p>New accounts are saved securely and must complete email verification when signing in.</p></div><div className="user-management-icon"><UserRound/></div></div>
           <div className="form-stack">
             <label>Full name<input value={form.name} onChange={e=>setForm(v=>({...v,name:e.target.value}))} placeholder="Juan Dela Cruz" autoComplete="name"/></label>
             <label>Email<input value={form.email} onChange={e=>setForm(v=>({...v,email:e.target.value}))} placeholder="name@gmail.com" type="email" autoComplete="email"/></label>
-            <label>Role<select value={role} onChange={e=>setRole(e.target.value)}><option value="TEACHER">Teacher</option>{actorIsSuperAdmin&&<option value="ADMIN">Admin</option>}</select></label>
+            <label className="account-role-field">Role<select className="account-role-select" value={role} onChange={e=>setRole(e.target.value)}><option value="TEACHER">Teacher</option>{actorIsSuperAdmin&&<option value="ADMIN">Admin</option>}</select></label>
             <label>Initial password<input value={form.password} onChange={e=>setForm(v=>({...v,password:e.target.value}))} placeholder="At least 8 characters" type="password" autoComplete="new-password"/><small className="field-help">At least 8 characters with a letter and a number. Passwords are stored as hashes.</small></label>
             <button className="primary-btn" disabled={saving||!capacity||capacity.remainingSlots<=0} onClick={submit}><Plus/>{saving?'Creating account…':capacity?.remainingSlots<=0?'Account capacity reached':`Create ${role==='ADMIN'?'Admin':'Teacher'} Account`}</button>
           </div>
         </section>
-        <section className="panel user-list-panel">
+        <section className="panel user-list-panel" data-guide-target="user-management-list">
           <div className="panel-head"><div><h3>Existing accounts</h3><p>{capacity?`${capacity.currentCount} total account${capacity.currentCount===1?'':'s'} in the database, including inactive accounts.`:`${users.length} account${users.length===1?'':'s'} loaded.`}</p></div><button className="icon-btn" onClick={loadUsers} disabled={loading} title="Refresh users" aria-label="Refresh users"><RefreshCw className={loading?'spin':''}/></button></div>
           <div className="user-search"><Search/><input value={search} onChange={e=>setSearch(e.target.value)} placeholder="Search name, email, or role"/><select value={roleFilter} onChange={e=>setRoleFilter(e.target.value)} aria-label="Filter accounts by role"><option value="ALL">{actorIsSuperAdmin?'All roles':'All teachers'}</option>{actorIsSuperAdmin&&<><option value="SUPER_ADMIN">Super Admin</option><option value="ADMIN">Admin</option></>}<option value="TEACHER">Teacher</option></select></div>
           {loading?<div className="user-empty"><RefreshCw className="spin"/><span>Loading accounts…</span></div>:!filtered.length?<div className="user-empty"><Users/><b>No matching accounts</b><span>Try another search or role filter.</span></div>:(
@@ -4356,7 +4603,7 @@ function UserManagement({initialSearch='',currentUser}){
                   <td>{u.createdAt?formatManilaDate(u.createdAt):'—'}</td>
                   <td><div className="user-account-actions">
                     {manageable&&<button disabled={updatingId===u.id} onClick={()=>beginEditUser(u)}>Edit</button>}
-                    {manageable&&actorIsSuperAdmin&&<select aria-label={`Change role for ${u.name}`} value={targetRole} disabled={updatingId===u.id} onChange={e=>updateUser(u,{role:e.target.value})}><option value="TEACHER">Teacher</option><option value="ADMIN">Admin</option></select>}
+                    {manageable&&actorIsSuperAdmin&&<select className="account-role-select" aria-label={`Change role for ${u.name}`} value={targetRole} disabled={updatingId===u.id} onChange={e=>updateUser(u,{role:e.target.value})}><option value="TEACHER">Teacher</option><option value="ADMIN">Admin</option></select>}
                     {manageable&&u.isActive?<button disabled={updatingId===u.id} onClick={()=>deactivateUser(u)}>{updatingId===u.id?'Saving…':'Deactivate'}</button>:manageable?<button disabled={updatingId===u.id} onClick={()=>updateUser(u,{isActive:true})}>{updatingId===u.id?'Saving…':'Reactivate'}</button>:protectedAccount?<span className="field-help">Protected</span>:Number(u.id)===Number(currentUser?.id)?<span className="field-help">Your account</span>:<span className="field-help">—</span>}
                   </div></td>
                 </tr>
@@ -4371,28 +4618,72 @@ function UserManagement({initialSearch='',currentUser}){
   );
 }
 
+function ReroomLoader({theme='light',message='Loading...',busy=true}){
+  return (
+    <div className={`reroom-loader ${theme==='dark'?'dark-mode':''}`} role="status" aria-live="polite" aria-busy={busy}>
+      <svg className="rl-svg rl-soft" viewBox="0 0 1000 500" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="rl-soft" x1="0" y1="0" x2="1" y2="0"><stop offset="0" style={{stopColor:'var(--rl-soft-1)'}}/><stop offset="1" style={{stopColor:'var(--rl-soft-2)'}}/></linearGradient>
+        </defs>
+        <path d="M0 210C200 160 390 290 570 400C710 485 860 455 1000 380V500H0Z" fill="url(#rl-soft)"/>
+        <path d="M0 310C250 290 430 420 650 475C790 505 900 485 1000 440V500H0Z" fill="var(--rl-soft-3)"/>
+      </svg>
+      <svg className="rl-svg rl-top" viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true" focusable="false">
+        <path d="M250 0C340 80 520 110 700 78C850 52 940 22 1000 0Z" fill="var(--rl-soft-3)"/>
+      </svg>
+      <svg className="rl-svg rl-corner rl-tl" viewBox="0 0 700 400" preserveAspectRatio="xMinYMin meet" aria-hidden="true" focusable="false">
+        <defs>
+          <linearGradient id="rl-deep" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style={{stopColor:'var(--rl-deep-1)'}}/><stop offset="1" style={{stopColor:'var(--rl-deep-2)'}}/></linearGradient>
+          <linearGradient id="rl-mid" x1="0" y1="0" x2="1" y2="1"><stop offset="0" style={{stopColor:'var(--rl-mid-1)'}}/><stop offset="1" style={{stopColor:'var(--rl-mid-2)'}}/></linearGradient>
+          <linearGradient id="rl-glow" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stopColor="#fff" stopOpacity="0"/><stop offset=".55" stopColor="#fff" stopOpacity=".95"/><stop offset="1" stopColor="#fff" stopOpacity="0"/></linearGradient>
+          <filter id="rl-blur" x="-10%" y="-60%" width="120%" height="220%"><feGaussianBlur stdDeviation="1.6"/></filter>
+        </defs>
+        <path d="M0 0H700C630 55 520 98 400 138C250 188 100 262 0 400Z" fill="url(#rl-mid)" opacity=".5"/>
+        <path d="M0 0H520C430 55 345 92 255 118C140 150 50 218 0 330Z" fill="url(#rl-mid)"/>
+        <path d="M0 0H330C240 70 120 140 0 185Z" fill="url(#rl-deep)"/>
+        <path d="M0 262C95 160 225 108 385 120" fill="none" stroke="url(#rl-glow)" strokeWidth="3" filter="url(#rl-blur)"/>
+        <path d="M0 305C105 205 245 150 430 164" fill="none" stroke="url(#rl-glow)" strokeWidth="1.6" opacity=".55"/>
+      </svg>
+      <svg className="rl-svg rl-corner rl-br" viewBox="0 0 700 400" preserveAspectRatio="xMaxYMax meet" aria-hidden="true" focusable="false">
+        <path d="M700 60C600 70 520 120 450 200C390 270 330 340 270 400H700Z" fill="url(#rl-mid)" opacity=".5"/>
+        <path d="M700 140C590 145 500 195 430 268C390 310 360 352 330 400H700Z" fill="url(#rl-mid)"/>
+        <path d="M700 232C580 226 480 272 400 400H700Z" fill="url(#rl-deep)"/>
+        <path d="M290 268C420 190 560 185 700 238" fill="none" stroke="url(#rl-glow)" strokeWidth="3" filter="url(#rl-blur)"/>
+        <path d="M250 320C390 235 560 225 700 285" fill="none" stroke="url(#rl-glow)" strokeWidth="1.6" opacity=".55"/>
+      </svg>
+      <i className="rl-dotgrid rl-dots-tr" aria-hidden="true"/>
+      <i className="rl-dotgrid rl-dots-bl" aria-hidden="true"/>
+      <div className="reroom-loader-building" aria-hidden="true"/>
+      <div className="reroom-loader-veil" aria-hidden="true"/>
+      <div className="reroom-loader-content">
+        <div className="reroom-loader-mark">
+          <i className="rl-ring rl-ring-1"/><i className="rl-ring rl-ring-2"/>
+          <div className="reroom-loader-logo"><img src="/icons/orgroom.svg" alt="" aria-hidden="true"/></div>
+        </div>
+        <div className="reroom-loader-name">RÉROOM</div>
+        <div className="reroom-loader-message">{message}</div>
+        <div className="reroom-loader-track" aria-hidden="true"><span/></div>
+      </div>
+    </div>
+  );
+}
+
 function StartupScreen({theme='light',status='checking',onRetry}){
   const isError=status==='error';
   const isWelcome=status==='welcome';
+  if(!isError){
+    const message=isWelcome?'Signing you in securely...':status==='checking'?'Restoring your session...':'Preparing your campus workspace...';
+    return <ReroomLoader theme={theme} message={message}/>;
+  }
   return (
     <div className={`orgroom-startup ${theme==='dark'?'dark-mode':''} ${isWelcome?'is-welcome':''}`} role="status" aria-live="polite">
       <div className="startup-card">
-        <div className="startup-brand-mark"><DoorOpen aria-hidden="true"/></div>
-        <div className="startup-brand-name">ORGROOM</div>
+        <div className="startup-brand-mark"><img src="/icons/orgroom.svg" alt="" aria-hidden="true"/></div>
+        <div className="startup-brand-name">RÉROOM</div>
         <div className="startup-brand-subtitle">Facility Reservation Platform</div>
-        {isError ? (
-          <>
-            <h1>We couldn’t prepare your workspace</h1>
-            <p>ORGROOM could not load the information needed to start. Check your connection and try again.</p>
-            <button type="button" className="startup-retry" onClick={onRetry}><RefreshCw/> Try again</button>
-          </>
-        ) : (
-          <>
-            <h1>{isWelcome?'Welcome to ORGROOM':status==='checking'?'Restoring your session':'Preparing your campus workspace...'}</h1>
-            <p>{isWelcome?'Your account is verified. Preparing the workspace assigned to your role…':status==='checking'?'Securely checking your ORGROOM account…':'Loading your campus information…'}</p>
-            <div className="startup-progress" aria-label="Loading"><span/></div>
-          </>
-        )}
+        <h1>We couldn’t prepare your workspace</h1>
+        <p>RÉROOM could not load the information needed to start. Check your connection and try again.</p>
+        <button type="button" className="startup-retry" onClick={onRetry}><RefreshCw/> Try again</button>
       </div>
       <div className="startup-footer">CARD-MRI DEVELOPMENT INSTITUTE, INC.</div>
     </div>
@@ -4400,14 +4691,7 @@ function StartupScreen({theme='light',status='checking',onRetry}){
 }
 
 function LogoutTransition({theme='light'}){
-  return (
-    <div className={`orgroom-transition-screen ${theme==='dark'?'dark-mode':''}`} role="status" aria-live="polite">
-      <div className="transition-mark"><DoorOpen aria-hidden="true"/></div>
-      <strong>ORGROOM</strong>
-      <span>Signing you out securely…</span>
-      <div className="transition-track"><i/></div>
-    </div>
-  );
+  return <ReroomLoader theme={theme} message="Signing you out securely..."/>;
 }
 
 /* ============================================================
@@ -4476,6 +4760,12 @@ export default function App(){
   const [userSearchQuery,setUserSearchQuery]=useState('');
   const [reservationsSearchQuery,setReservationsSearchQuery]=useState('');
   const [calendarInstructorFocus,setCalendarInstructorFocus]=useState(null);
+  const [onboardingTour,setOnboardingTour]=useState(null);
+  const [guideLibraryOpen,setGuideLibraryOpen]=useState(false);
+  const [pendingManualGuide,setPendingManualGuide]=useState(null);
+  const [pageGuideState,setPageGuideState]=useState({userId:null,loaded:false,eligible:false,progress:{}});
+  const [onboardingPreferenceError,setOnboardingPreferenceError]=useState('');
+  const automaticGuideStarted=React.useRef(new Set());
   const navigationHistory=React.useRef({initialized:false,lastTab:'home',handlingPop:false});
 
   useEffect(()=>{
@@ -4586,6 +4876,101 @@ export default function App(){
     [theme]
   );
 
+  // Load completion independently for the authenticated account. The backend
+  // marks accounts that existed before page guides were introduced as ineligible
+  // for automatic tours; only accounts created afterward are auto-onboarded.
+  useEffect(()=>{
+    let cancelled=false;
+    if(!user?.id){
+      setPageGuideState({userId:null,loaded:false,eligible:false,progress:{}});
+      setOnboardingTour(null);
+      setGuideLibraryOpen(false);
+      return;
+    }
+    const accountId=String(user.id);
+    setPageGuideState({userId:accountId,loaded:false,eligible:false,progress:{}});
+    setOnboardingPreferenceError('');
+    api('/api/user-preferences/page-guides')
+      .then(data=>{
+        if(cancelled) return;
+        setPageGuideState({
+          userId:accountId,
+          loaded:true,
+          eligible:Boolean(data.autoEligible),
+          progress:data.progress && typeof data.progress==='object' ? data.progress : {}
+        });
+      })
+      .catch(error=>{
+        if(cancelled) return;
+        setPageGuideState({userId:accountId,loaded:true,eligible:false,progress:{}});
+        setOnboardingPreferenceError('Guide progress could not be loaded. You can still open guides manually.');
+        console.warn('RÉROOM page guide progress could not be loaded:',error?.message||error);
+      });
+    return()=>{cancelled=true;};
+  },[user?.id]);
+
+  // Each permitted tab has its own guide ID and server-side completion record.
+  // A resolved guide never suppresses a different section's first-visit tour.
+  useEffect(()=>{
+    if(!user?.id || pageGuideState.userId!==String(user.id) || !pageGuideState.loaded || !pageGuideState.eligible) return;
+    if(startupStatus!=='ready' || loginTransition || onboardingTour || pendingManualGuide || guideLibraryOpen) return;
+    const definition=getPageGuideForTab(user.role,tab);
+    if(!definition || pageGuideState.progress[definition.id]) return;
+    const key=`${user.id}:${definition.id}`;
+    if(automaticGuideStarted.current.has(key)) return;
+    automaticGuideStarted.current.add(key);
+    setOnboardingTour({mode:'auto',guideId:definition.id,stepIndex:0});
+  },[user?.id,user?.role,tab,pageGuideState,startupStatus,loginTransition,onboardingTour,pendingManualGuide,guideLibraryOpen]);
+
+  useEffect(()=>{
+    if(!pendingManualGuide || !user?.id) return;
+    const definition=getPageGuidesForRole(user.role).find(item=>item.id===pendingManualGuide);
+    if(!definition) { setPendingManualGuide(null); return; }
+    if(tab!==definition.tab) return;
+    const timer=window.setTimeout(()=>{
+      setOnboardingTour({mode:'manual',guideId:definition.id,stepIndex:0});
+      setPendingManualGuide(null);
+    },80);
+    return()=>window.clearTimeout(timer);
+  },[pendingManualGuide,tab,user?.id,user?.role]);
+
+  const startOnboardingGuide=()=>setGuideLibraryOpen(true);
+  const startManualPageGuide=guideId=>{
+    if(!user?.id || onboardingTour) return;
+    const definition=getPageGuidesForRole(user.role).find(item=>item.id===guideId);
+    if(!definition) return;
+    // Manual playback satisfies the user's immediate need for help. Suppress
+    // a duplicate automatic launch for this same guide during this session,
+    // without changing the persisted first-visit completion/dismissal record.
+    automaticGuideStarted.current.add(`${user.id}:${definition.id}`);
+    setGuideLibraryOpen(false);
+    if(tab===definition.tab){
+      setOnboardingTour({mode:'manual',guideId:definition.id,stepIndex:0});
+    }else{
+      setPendingManualGuide(definition.id);
+      setTab(definition.tab);
+    }
+  };
+  const closeOnboardingGuide=async(status,saveStatus,guideId)=>{
+    if(saveStatus){
+      try{
+        const result=await api(`/api/user-preferences/page-guides/${encodeURIComponent(guideId)}`,{
+          method:'POST',
+          body:JSON.stringify({status})
+        });
+        setPageGuideState(current=>({
+          ...current,
+          progress:{...current.progress,[guideId]:{status:result.status||status,resolvedAt:result.resolvedAt||null}}
+        }));
+        setOnboardingPreferenceError('');
+      }catch(error){
+        setOnboardingPreferenceError('This guide could not save its completion yet. Please retry so it will not automatically reopen.');
+        console.warn('RÉROOM page guide status could not be saved:',error?.message||error);
+        throw error;
+      }
+    }
+    setOnboardingTour(null);
+  };
 
   const loadNotifications=async()=>{
     if(!user) return;
@@ -4622,7 +5007,7 @@ export default function App(){
 
     }catch(e){
 
-      setError(e.message||'Unable to load ORGROOM data.');
+      setError(e.message||'Unable to load RÉROOM data.');
       return false;
 
     }finally{
@@ -4722,9 +5107,27 @@ export default function App(){
 
   const decision=async(
     r,
-    status
+    status,
+    confirmDuplicateConflict=false
   )=>{
     const isApprove=status==='APPROVED';
+    if (confirmDuplicateConflict) {
+      try {
+        const updated = await api(`/api/reservations/${r.id}/decision`, {
+          method: 'POST',
+          body: JSON.stringify({
+            status,
+            confirmDuplicateConflict: true,
+            adminNotes: 'Approved after reviewing the reported overlapping reservation.'
+          })
+        });
+        setReservations(items => items.map(item => item.id === updated.id ? updated : item));
+        return true;
+      } catch (error) {
+        window.alert(error.message || 'The reservation could not be approved.');
+        return false;
+      }
+    }
     await requestConfirmation({
       title:isApprove?'Approve this reservation?':'Reject this reservation?',
       description:isApprove
@@ -4752,7 +5155,11 @@ export default function App(){
       confirmLabel: 'CONFIRM OVERRIDE', severity: 'danger',
       action: async () => {
         const updated = await api(`/api/super-admin/reservations/${reservation.dbId}/override`, {
-          method: 'POST', body: JSON.stringify({ status: nextStatus, reason })
+          method: 'POST', body: JSON.stringify({
+            status: nextStatus,
+            reason,
+            confirmDuplicateConflict: Boolean(reservation.duplicateConflictFlag && nextStatus === 'APPROVED')
+          })
         });
         setReservations(items => items.map(item => item.dbId === updated.dbId ? updated : item));
         await loadNotifications();
@@ -4837,6 +5244,12 @@ export default function App(){
     await api('/api/auth/logout',{method:'POST'});
     try{localStorage.removeItem('orgroom-session');}catch{}
     setLogoutTransition(true);
+    setOnboardingTour(null);
+    setGuideLibraryOpen(false);
+    setPendingManualGuide(null);
+    setPageGuideState({userId:null,loaded:false,eligible:false,progress:{}});
+    automaticGuideStarted.current.clear();
+    setOnboardingPreferenceError('');
     // Immediately remove the authenticated application tree after server
     // invalidation; the branded transition remains above the login screen.
     setUser(null);
@@ -4920,7 +5333,7 @@ export default function App(){
 
     'search-results':[
       'Search results',
-      'Find rooms, available spaces, people, and ORGROOM pages.'
+      'Find rooms, available spaces, people, and RÉROOM pages.'
     ]
   };
 
@@ -5026,7 +5439,9 @@ export default function App(){
     content=(
       <Profile
         user={user}
-        onLogout={()=>requestConfirmation({title:'Log out of ORGROOM?',description:'Are you sure you want to log out of your account?',confirmLabel:'LOG OUT',severity:'normal',action:performLogout})}
+        onStartGuide={startOnboardingGuide}
+        onboardingPreferenceError={onboardingPreferenceError}
+        onLogout={()=>requestConfirmation({title:'Log out of RÉROOM?',description:'Are you sure you want to log out of your account?',confirmLabel:'LOG OUT',severity:'normal',action:performLogout})}
       />
     );
 
@@ -5040,7 +5455,7 @@ export default function App(){
           tab={tab}
           setTab={setTab}
           user={user}
-          onLogout={()=>requestConfirmation({title:'Log out of ORGROOM?',description:'Are you sure you want to log out of your account?',confirmLabel:'LOG OUT',severity:'normal',action:performLogout})}
+          onLogout={()=>requestConfirmation({title:'Log out of RÉROOM?',description:'Are you sure you want to log out of your account?',confirmLabel:'LOG OUT',severity:'normal',action:performLogout})}
           mobileOpen={mobile}
           setMobileOpen={setMobile}
           sidebarCollapsed={sidebarCollapsed}
@@ -5051,7 +5466,7 @@ export default function App(){
           tab={tab}
           setTab={setTab}
           user={user}
-          onLogout={()=>requestConfirmation({title:'Log out of ORGROOM?',description:'Are you sure you want to log out of your account?',confirmLabel:'LOG OUT',severity:'normal',action:performLogout})}
+          onLogout={()=>requestConfirmation({title:'Log out of RÉROOM?',description:'Are you sure you want to log out of your account?',confirmLabel:'LOG OUT',severity:'normal',action:performLogout})}
           mobileOpen={mobile}
           setMobileOpen={setMobile}
           sidebarCollapsed={sidebarCollapsed}
@@ -5063,7 +5478,7 @@ export default function App(){
       <main className="main">
 
         <Topbar
-          title={titles[tab]?.[0]||'ORGROOM'}
+          title={titles[tab]?.[0]||'RÉROOM'}
           subtitle={titles[tab]?.[1]||''}
           user={user}
           onMenu={()=>setMobile(true)}
@@ -5165,6 +5580,21 @@ export default function App(){
         selectedConversationId={chatConversationId}
         onSelectConversation={setChatConversationId}
       />
+
+      <OnboardingGuide
+        tour={onboardingTour}
+        user={user}
+        theme={theme}
+        setTab={setTab}
+        onStepChange={stepIndex=>setOnboardingTour(current=>current?{...current,stepIndex}:current)}
+        onClose={closeOnboardingGuide}
+      />
+      {guideLibraryOpen && <OnboardingGuideLibrary
+        role={user.role}
+        progress={pageGuideState.progress}
+        onSelect={startManualPageGuide}
+        onClose={()=>setGuideLibraryOpen(false)}
+      />}
 
     </div>
       <ConfirmationDialog

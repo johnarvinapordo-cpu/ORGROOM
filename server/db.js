@@ -31,7 +31,7 @@ const pool = mysql.createPool({
 pool.on('connection', connection => {
   connection.query("SET SESSION time_zone = '+00:00'", error => {
     if (error) {
-      console.error(`ORGROOM could not set MySQL session time zone to UTC: ${error.message || error}`);
+      console.error(`RÉROOM could not set MySQL session time zone to UTC: ${error.message || error}`);
     }
   });
 });
@@ -316,10 +316,47 @@ export async function ensureDatabase() {
     "VARCHAR(40) NOT NULL DEFAULT 'MANUAL' AFTER decision_at"
   );
 
+  // Persist teacher-submitted duplicate/conflict warnings so authorized
+  // reviewers can see the exact reservations reported at submission.
+  await addColumnIfMissing(
+    'reservations',
+    'duplicate_conflict_flag',
+    'TINYINT(1) NOT NULL DEFAULT 0 AFTER decision_source'
+  );
+
+  await addColumnIfMissing(
+    'reservations',
+    'duplicate_conflict_details',
+    'LONGTEXT NULL AFTER duplicate_conflict_flag'
+  );
+
   await addColumnIfMissing(
     'facilities',
     'image_url',
     'VARCHAR(1000) NULL AFTER description'
+  );
+
+  // Facility floor and location metadata are stored on the canonical facility
+  // records so the browser, reservation API, and admin editor share one source.
+  await addColumnIfMissing(
+    'facilities',
+    'floor',
+    'VARCHAR(50) NULL AFTER building_code'
+  );
+
+  await addColumnIfMissing(
+    'facilities',
+    'location_description',
+    'VARCHAR(255) NULL AFTER description'
+  );
+
+  // Existing facilities remain configured by default. New facilities created
+  // by the facility migration explicitly start at 0 until a verified schedule
+  // is entered through the existing weekly-schedule workflow.
+  await addColumnIfMissing(
+    'facilities',
+    'schedule_configured',
+    'TINYINT(1) NOT NULL DEFAULT 1 AFTER status'
   );
 
   await addColumnIfMissing(
@@ -442,6 +479,79 @@ export async function ensureDatabase() {
       CONSTRAINT fk_reservation_history_actor FOREIGN KEY (actor_user_id)
         REFERENCES users(id) ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Per-account onboarding eligibility and legacy preference compatibility.
+  // Existing accounts are seeded with auto onboarding disabled. New accounts
+  // created by the account-management endpoint are explicitly enabled there.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS orgroom_user_preferences (
+      user_id INT PRIMARY KEY,
+      onboarding_guide_status ENUM('COMPLETED','DISMISSED') NULL,
+      onboarding_guide_resolved_at DATETIME NULL,
+      onboarding_auto_enabled TINYINT(1) NOT NULL DEFAULT 0,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      CONSTRAINT fk_orgroom_user_preferences_user
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await addColumnIfMissing(
+    'orgroom_user_preferences',
+    'onboarding_auto_enabled',
+    'TINYINT(1) NOT NULL DEFAULT 0'
+  );
+
+  const legacyOnboardingColumns = await pool.query(
+    `SELECT IS_NULLABLE FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'orgroom_user_preferences'
+       AND COLUMN_NAME = 'onboarding_guide_status'`
+  );
+  if (legacyOnboardingColumns[0]?.[0]?.IS_NULLABLE === 'NO') {
+    await pool.query(
+      `ALTER TABLE orgroom_user_preferences
+       MODIFY onboarding_guide_status ENUM('COMPLETED','DISMISSED') NULL`
+    );
+  }
+
+  // Earlier releases created this legacy timestamp as NOT NULL. The new
+  // account-preference row intentionally starts with no resolved timestamp,
+  // so make the existing column nullable without changing stored values.
+  const legacyResolvedAtColumn = await pool.query(
+    `SELECT IS_NULLABLE FROM information_schema.COLUMNS
+     WHERE TABLE_SCHEMA = DATABASE()
+       AND TABLE_NAME = 'orgroom_user_preferences'
+       AND COLUMN_NAME = 'onboarding_guide_resolved_at'`
+  );
+  if (legacyResolvedAtColumn[0]?.[0]?.IS_NULLABLE === 'NO') {
+    await pool.query(
+      `ALTER TABLE orgroom_user_preferences
+       MODIFY onboarding_guide_resolved_at DATETIME NULL`
+    );
+  }
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS orgroom_user_guide_progress (
+      user_id INT NOT NULL,
+      guide_key VARCHAR(80) NOT NULL,
+      status ENUM('COMPLETED','DISMISSED') NOT NULL,
+      resolved_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (user_id, guide_key),
+      INDEX idx_orgroom_guide_progress_status (user_id, status),
+      CONSTRAINT fk_orgroom_user_guide_progress_user
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // On the first deployment, existing accounts receive an ineligible marker.
+  // INSERT IGNORE keeps newly created accounts (auto_enabled=1) unchanged and
+  // prevents an existing account from receiving surprise automatic tours.
+  await pool.query(`
+    INSERT IGNORE INTO orgroom_user_preferences
+      (user_id, onboarding_guide_status, onboarding_guide_resolved_at, onboarding_auto_enabled)
+    SELECT id, NULL, NULL, 0 FROM users
   `);
 }
 

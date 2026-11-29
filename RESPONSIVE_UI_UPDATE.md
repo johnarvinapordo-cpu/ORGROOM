@@ -1,17 +1,17 @@
-# ORGROOM Responsive UI Refinement
+# RÉROOM Responsive UI Refinement
 
 ## Scope
-This update is a targeted responsive CSS refinement built on the supplied ORGROOM project. It preserves the existing React components, navigation, role access, reservation logic, API, database schema, and theme preference behavior.
+This update is a targeted responsive CSS refinement built on the supplied RÉROOM project. It preserves the existing React components, navigation, role access, reservation logic, API, database schema, and theme preference behavior.
 
 ## Main source change
 - `src/calm-campus.css`: added a responsive refinement layer for small phones, larger phones, tablet widths, and desktop. It improves layout containment, mobile header/title/search alignment, collapsible sidebar behavior, horizontal bottom navigation, room and dashboard grids, compact tables, form controls, dialogs, calendars, profile/settings sections, chat panel sizing, and reduced-motion behavior. It also retains the existing light linen and dark navy/blue theme tokens rather than introducing a separate mobile theme.
 - `dist/assets/index-BlW8QTzz.css`: synchronized the included prebuilt stylesheet so the checked-in `dist` preview reflects the same responsive CSS. A normal `npm run build` will regenerate Vite's hashed assets from the source stylesheet.
 
 ## Screens / viewports rendered
-Actual ORGROOM React UI was rendered from the supplied project's compiled frontend bundle with the updated stylesheet at: 360×800, 390×844, 768×1024, and 1440×900. Mobile captures include Teacher dashboard, Available Rooms, reservation request, Admin dashboard, Pending Requests, Super Admin dashboard, and Profile/Settings in Light and Dark Mode. Tablet and desktop dashboard comparison screenshots are also supplied separately in the preview archive.
+Actual RÉROOM React UI was rendered from the supplied project's compiled frontend bundle with the updated stylesheet at: 360×800, 390×844, 768×1024, and 1440×900. Mobile captures include Teacher dashboard, Available Rooms, reservation request, Admin dashboard, Pending Requests, Super Admin dashboard, and Profile/Settings in Light and Dark Mode. Tablet and desktop dashboard comparison screenshots are also supplied separately in the preview archive.
 
 ## Preview data disclosure
-The screenshots are real browser captures of the ORGROOM app bundle and source CSS. To render without connecting to the live database, the preview harness supplied a temporary test session and API responses in the browser only. The room/building list uses the project's existing `INITIAL_ROOMS` fallback data. Reservations and notifications were empty; no fabricated reservation records were added to the project or database. These previews do not certify live API/database behavior.
+The screenshots are real browser captures of the RÉROOM app bundle and source CSS. To render without connecting to the live database, the preview harness supplied a temporary test session and API responses in the browser only. The room/building list uses the project's existing `INITIAL_ROOMS` fallback data. Reservations and notifications were empty; no fabricated reservation records were added to the project or database. These previews do not certify live API/database behavior.
 
 ## Database / backend
 No database migration or backend code change is included. No reservation, approval, availability, authentication, or RBAC logic was changed.

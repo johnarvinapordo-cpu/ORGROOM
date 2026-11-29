@@ -1,4 +1,4 @@
-const CACHE_NAME = 'orgroom-shell-v2';
+const CACHE_NAME = 'reroom-shell-v3';
 const SHELL = ['/', '/manifest.webmanifest', '/icons/orgroom.svg'];
 
 self.addEventListener('install', event => {

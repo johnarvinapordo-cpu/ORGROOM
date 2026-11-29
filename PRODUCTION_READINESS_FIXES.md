@@ -1,13 +1,13 @@
-# ORGROOM — Audit-Based Production Readiness Fixes
+# RÉROOM — Audit-Based Production Readiness Fixes
 
-This build is an incremental hardening pass based on the complete ORGROOM system audit. Existing application structure, React/Vite stack, MariaDB schema, real schedule data, reservation locking, notification system, reminder system, and map architecture were preserved.
+This build is an incremental hardening pass based on the complete RÉROOM system audit. Existing application structure, React/Vite stack, MariaDB schema, real schedule data, reservation locking, notification system, reminder system, and map architecture were preserved.
 
 ## Major fixes
 
 - Verification codes now have a 5-attempt limit and are deleted after too many failures.
 - Password reset invalidates all existing sessions for the account.
 - Service worker no longer caches `/api/*` responses or other arbitrary GET responses; only navigation/static assets are cached.
-- CORS defaults to the local ORGROOM frontend origins when no explicit `CLIENT_ORIGIN` is configured.
+- CORS defaults to the local RÉROOM frontend origins when no explicit `CLIENT_ORIGIN` is configured.
 - Signup/forgot-password responses are less useful for account enumeration.
 - Reservation creation/update now require a real facility and canonical room/building match.
 - Reservation validation now rejects past dates, past start times for today, invalid times, outside-hours bookings, invalid attendee counts, over-capacity requests, empty purposes, and unavailable facilities.

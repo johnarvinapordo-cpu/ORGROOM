@@ -158,6 +158,7 @@ export default function SuperAdminConsole({ api }) {
     setSelectedFacility(facility.id);
     setFacilityForm({
       name: facility.name || '', building: facility.building || '', buildingCode: facility.buildingCode || '',
+      floor: facility.floor || '', locationDescription: facility.locationDescription || '',
       type: facility.type || '', description: facility.description || '', capacity: facility.capacity ?? '',
       status: facility.status || 'AVAILABLE', imageUrl: facility.imageUrl || '',
       amenities: Array.isArray(facility.amenities) ? facility.amenities.join(', ') : ''
@@ -175,7 +176,7 @@ export default function SuperAdminConsole({ api }) {
     try {
       await api(`/api/super-admin/facilities/${selectedFacility}`, {
         method: 'PATCH',
-        body: JSON.stringify({ ...facilityForm, capacity: facilityForm.capacity, amenities: String(facilityForm.amenities || '').split(',').map(x => x.trim()).filter(Boolean), reason: facilityReason })
+        body: JSON.stringify({ ...facilityForm, capacity: String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 55 : facilityForm.capacity, amenities: String(facilityForm.amenities || '').split(',').map(x => x.trim()).filter(Boolean), reason: facilityReason })
       });
       setNotice('Facility details updated. The original facility record was preserved.');
       setSelectedFacility(null); setFacilityForm(null);
@@ -239,7 +240,7 @@ export default function SuperAdminConsole({ api }) {
   };
 
   return <div className="page sa-console">
-    <div className="page-heading sa-page-heading">
+    <div className="page-heading sa-page-heading" data-guide-target="system-oversight-heading">
       <div>
         <span className="eyebrow">SUPER ADMIN AUTHORITY</span>
         <h2>System oversight</h2>
@@ -249,12 +250,12 @@ export default function SuperAdminConsole({ api }) {
     </div>
 
     <nav className="sa-tabs" aria-label="Super Admin sections">
-      {SECTIONS.map(([key, label, Icon]) => <button key={key} type="button" className={section === key ? 'active' : ''} onClick={() => setSection(key)}><Icon size={16}/>{label}</button>)}
+      {SECTIONS.map(([key, label, Icon]) => <button key={key} type="button" data-guide-target={`sa-tab-${key}`} className={section === key ? 'active' : ''} onClick={() => setSection(key)}><Icon size={16}/>{label}</button>)}
     </nav>
 
     {error && <div className="sa-alert sa-alert-error" role="alert">{error}</div>}
     {notice && <div className="sa-alert sa-alert-success" role="status">{notice}</div>}
-    {loading && <div className="sa-loading"><RefreshCw className="sa-spin" size={18}/> Loading actual ORGROOM records…</div>}
+    {loading && <div className="sa-loading"><RefreshCw className="sa-spin" size={18}/> Loading actual RÉROOM records…</div>}
 
     {!loading && section === 'overview' && reports && <>
       <div className="sa-metric-grid">
@@ -286,7 +287,7 @@ export default function SuperAdminConsole({ api }) {
         </tbody></table></div>
       </section>
       <section className="panel sa-panel">
-        <div className="panel-head"><div><h3>Admin activity oversight</h3><p>Actions recorded in the ORGROOM audit log.</p></div><Activity size={18}/></div>
+        <div className="panel-head"><div><h3>Admin activity oversight</h3><p>Actions recorded in the RÉROOM audit log.</p></div><Activity size={18}/></div>
         <div className="sa-table-wrap"><table className="sa-table"><thead><tr><th>Administrator</th><th>Role</th><th>Actions</th><th>Latest activity</th></tr></thead><tbody>
           {(reports.adminActivity || []).map((row, index) => <tr key={`${row.actorUserId}-${index}`}><td><b>{row.actorName}</b><small>{row.actorEmail}</small></td><td>{row.actorRole}</td><td>{row.actionCount}</td><td>{dateTime(row.lastActivity)}</td></tr>)}
           {!reports.adminActivity?.length && <tr><td colSpan="4">No administrator activity has been recorded yet.</td></tr>}
@@ -319,8 +320,22 @@ export default function SuperAdminConsole({ api }) {
           <label>Room / facility name<input required value={facilityForm.name} onChange={e => setFacilityForm(v => ({ ...v, name: e.target.value }))}/></label>
           <label>Building<input required value={facilityForm.building} onChange={e => setFacilityForm(v => ({ ...v, building: e.target.value }))}/></label>
           <label>Building code<input required value={facilityForm.buildingCode} onChange={e => setFacilityForm(v => ({ ...v, buildingCode: e.target.value }))}/></label>
+          <label>Floor<input value={facilityForm.floor} onChange={e => setFacilityForm(v => ({ ...v, floor: e.target.value }))} placeholder="e.g. Ground Floor"/></label>
+          <label>Location description<input value={facilityForm.locationDescription} onChange={e => setFacilityForm(v => ({ ...v, locationDescription: e.target.value }))} placeholder="e.g. Near Canteen"/></label>
           <label>Facility type<input required value={facilityForm.type} onChange={e => setFacilityForm(v => ({ ...v, type: e.target.value }))}/></label>
-          <label>Capacity<input type="number" min="1" max="10000" value={facilityForm.capacity} onChange={e => setFacilityForm(v => ({ ...v, capacity: e.target.value }))}/></label>
+          <label>
+            {String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 'Maximum student capacity' : 'Capacity'}
+            <input
+              type="number"
+              min="1"
+              max={String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 55 : 10000}
+              step="1"
+              value={String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 55 : facilityForm.capacity}
+              disabled={String(facilityForm.type || '').trim().toLowerCase() === 'classroom'}
+              onChange={e => setFacilityForm(v => ({ ...v, capacity: e.target.value }))}
+            />
+            {String(facilityForm.type || '').trim().toLowerCase() === 'classroom' && <small>Classrooms have a fixed maximum of 55 students.</small>}
+          </label>
           <label>Status<select value={facilityForm.status} onChange={e => setFacilityForm(v => ({ ...v, status: e.target.value }))}><option>AVAILABLE</option><option>MAINTENANCE</option><option>INACTIVE</option><option>CLOSED</option><option>UNAVAILABLE</option></select></label>
           <label className="sa-form-wide">Image URL<input type="url" value={facilityForm.imageUrl} onChange={e => setFacilityForm(v => ({ ...v, imageUrl: e.target.value }))}/></label>
           <label className="sa-form-wide">Description<textarea value={facilityForm.description} onChange={e => setFacilityForm(v => ({ ...v, description: e.target.value }))}/></label>

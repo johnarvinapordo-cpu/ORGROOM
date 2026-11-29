@@ -1,7 +1,7 @@
-# ORGROOM UI/UX Refinement — Change Report
+# RÉROOM UI/UX Refinement — Change Report
 
 ## Scope
-This update applies a system-wide visual refinement to the existing ORGROOM project using the supplied dashboard screenshot as a visual reference. It does not rebuild the application.
+This update applies a system-wide visual refinement to the existing RÉROOM project using the supplied dashboard screenshot as a visual reference. It does not rebuild the application.
 
 ## Files modified
 - `src/calm-campus.css`
@@ -9,7 +9,7 @@ This update applies a system-wide visual refinement to the existing ORGROOM proj
   - Added coordinated navy-based dark-mode tokens.
   - Refined the sidebar, active navigation, workspace, topbar, cards, dashboard panels, buttons, form controls, tables, dialogs, and mobile navigation.
   - Preserved existing page structures and responsive breakpoints.
-- `ORGROOM_UI_UX_REFINEMENT_NOTES.md`
+- `RÉROOM_UI_UX_REFINEMENT_NOTES.md`
   - Added this change report.
 
 ## Preserved

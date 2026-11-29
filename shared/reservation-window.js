@@ -1,4 +1,4 @@
-// Shared reservation operating hours for the ORGROOM frontend and backend.
+// Shared reservation operating hours for the RÉROOM frontend and backend.
 // Values are campus wall-clock minutes after midnight (Asia/Manila).
 
 export const RESERVATION_WINDOW_START_MINUTES = 7 * 60;

@@ -1,4 +1,4 @@
--- ORGROOM Teacher-to-Admin messaging
+-- RÉROOM Teacher-to-Admin messaging
 -- Safe additive migration: CREATE TABLE IF NOT EXISTS; no existing records are dropped.
 -- The same migration is also applied automatically by server/db.js on backend startup.
 

@@ -1,4 +1,4 @@
-# ORGROOM Update Audit
+# RÉROOM Update Audit
 
 ## Source and scope
 - Source project: the user-provided `what if's(4).zip`.
@@ -7,7 +7,7 @@
 - No Git metadata was present in the supplied ZIP, so no branch or remote status was verified.
 
 ## Changes made
-- Added a branded, full-screen ORGROOM startup screen with Calm Campus light/dark styling.
+- Added a branded, full-screen RÉROOM startup screen with Calm Campus light/dark styling.
 - Startup now waits for the existing `/api/auth/me` session restoration check.
 - For authenticated users, startup waits for the initial facilities, reservations, weekly schedules, and notification requests before rendering the dashboard.
 - If the essential initial data request fails, the startup screen shows a retry action instead of displaying a partially initialized dashboard.

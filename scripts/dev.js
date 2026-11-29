@@ -28,7 +28,7 @@ function getLanIPv4() {
 function printBanner(port, lanIP, backendStarted) {
   const line = '='.repeat(58);
   console.log(`\n${line}`);
-  console.log('              ORGROOM — DEVELOPMENT SERVER');
+  console.log('              RÉROOM — DEVELOPMENT SERVER');
   console.log(line);
   console.log('');
   console.log('Frontend:');
@@ -37,7 +37,7 @@ function printBanner(port, lanIP, backendStarted) {
   else console.log('  Phone / Network:  LAN IPv4 address could not be detected.');
   console.log('');
   console.log(`Backend:            ${backendStarted ? `Running on port ${BACKEND_PORT}` : 'STARTUP FAILED'}`);
-  console.log(`Status:             ${backendStarted ? 'ORGROOM is ready' : 'Check the backend output above.'}`);
+  console.log(`Status:             ${backendStarted ? 'RÉROOM is ready' : 'Check the backend output above.'}`);
   console.log('');
   if (lanIP) {
     console.log('Phone access requires the phone and PC to be on the same reachable Wi-Fi/LAN.');
@@ -106,7 +106,7 @@ try {
     process.exit(code || 1);
   });
 } catch (error) {
-  console.error('\n[ORGROOM] Startup failed.');
+  console.error('\n[RÉROOM] Startup failed.');
   console.error(error?.message || error);
   await shutdown();
   process.exit(1);

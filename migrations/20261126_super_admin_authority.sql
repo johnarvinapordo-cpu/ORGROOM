@@ -1,5 +1,5 @@
--- ORGROOM — Super Admin authority, reservation decision history, and global settings
--- Additive and safe to re-run. Select the existing ORGROOM database before execution.
+-- RÉROOM — Super Admin authority, reservation decision history, and global settings
+-- Additive and safe to re-run. Select the existing RÉROOM database before execution.
 -- This migration does not delete, reset, or rewrite existing accounts, reservations,
 -- messages, notifications, facilities, or weekly room schedules.
 

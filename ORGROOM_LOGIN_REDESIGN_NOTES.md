@@ -1,7 +1,7 @@
-# ORGROOM Login Page Redesign — Campus Courtyard
+# RÉROOM Login Page Redesign — Campus Courtyard
 
 ## Source project
-Based on the latest previously delivered complete project archive: `ORGROOM_Professional_UI_UX_Refinement.zip`.
+Based on the latest previously delivered complete project archive: `RÉROOM_Professional_UI_UX_Refinement.zip`.
 
 ## Changes
 - Updated `src/App.jsx` login-page introduction copy to the requested campus-spaces message. Existing authentication handlers, endpoints, form fields, verification and password recovery branches were retained.

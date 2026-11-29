@@ -1,4 +1,4 @@
-ORGROOM UI REFINEMENT — BUTTON AND HEADER POSITIONS
+RÉROOM UI REFINEMENT — BUTTON AND HEADER POSITIONS
 
 This update refines the desktop header and sidebar control positions to follow the supplied light-mode reference screenshot in both themes.
 

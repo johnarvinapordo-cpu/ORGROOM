@@ -1,7 +1,7 @@
-# ORGROOM Loading and Motion Enhancement
+# RÉROOM Loading and Motion Enhancement
 
 ## Source project
-Started from the most recently available complete project archive in the conversation: `ORGROOM_Admin_Dashboard_Matched_To_Teacher.zip`.
+Started from the most recently available complete project archive in the conversation: `RÉROOM_Admin_Dashboard_Matched_To_Teacher.zip`.
 
 ## Files changed
 - `src/App.jsx`
@@ -33,4 +33,4 @@ Started from the most recently available complete project archive in the convers
 ## Not completed
 - `npm ci` timed out in this environment, so the Vite production build could not be run.
 - No live browser test against a running API/database was possible here. Login, verification, per-role dashboard routing, server session invalidation, and logout failure handling were preserved by source inspection but not end-to-end exercised.
-- The preview screenshots are rendered from the exact transition markup and project CSS in isolated preview pages; they are not screenshots of a running authenticated ORGROOM session.
+- The preview screenshots are rendered from the exact transition markup and project CSS in isolated preview pages; they are not screenshots of a running authenticated RÉROOM session.

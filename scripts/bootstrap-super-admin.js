@@ -54,7 +54,7 @@ try {
     }
 
     const [existingEmail] = await connection.query('SELECT id FROM users WHERE LOWER(email)=LOWER(?) LIMIT 1', [email]);
-    if (existingEmail.length) throw new Error('That email already belongs to an existing ORGROOM account. Use a different authorized email for the initial Super Admin.');
+    if (existingEmail.length) throw new Error('That email already belongs to an existing RÉROOM account. Use a different authorized email for the initial Super Admin.');
 
     const passwordHash = await bcrypt.hash(password, 12);
     const [created] = await connection.query(
@@ -64,6 +64,12 @@ try {
     await connection.query(
       'INSERT INTO orgroom_security_setup (setup_key,completed_by_user_id) VALUES (?,?)',
       ['INITIAL_SUPER_ADMIN', Number(created.insertId)]
+    );
+    await connection.query(
+      `INSERT INTO orgroom_user_preferences
+        (user_id, onboarding_guide_status, onboarding_guide_resolved_at, onboarding_auto_enabled)
+       VALUES (?, NULL, NULL, 1)`,
+      [Number(created.insertId)]
     );
     await connection.commit();
     transactionStarted = false;

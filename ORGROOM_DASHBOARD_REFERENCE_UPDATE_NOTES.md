@@ -1,12 +1,12 @@
-# ORGROOM Dashboard Visual Refinement
+# RÉROOM Dashboard Visual Refinement
 
 ## Source project
-Based on the latest previously delivered `ORGROOM_Campus_Courtyard_Login_Updated.zip`.
+Based on the latest previously delivered `RÉROOM_Campus_Courtyard_Login_Updated.zip`.
 The archive was opened and verified before editing.
 
 ## Files changed
 - `src/calm-campus.css` — appended a scoped authenticated-app design system to align the sidebar, top bar, teacher overview, shared cards, tables, buttons, forms, dialogs, notification surfaces, and responsive layouts with the supplied reference.
-- `ORGROOM_DASHBOARD_REFERENCE_UPDATE_NOTES.md` — this report.
+- `RÉROOM_DASHBOARD_REFERENCE_UPDATE_NOTES.md` — this report.
 
 No React components, API endpoints, authentication handlers, database files, or business logic were modified.
 

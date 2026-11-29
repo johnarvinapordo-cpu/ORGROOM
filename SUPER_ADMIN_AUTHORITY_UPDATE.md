@@ -1,4 +1,4 @@
-# ORGROOM — Super Admin Authority Update
+# RÉROOM — Super Admin Authority Update
 
 This update keeps the existing React/Vite/Express/MySQL application and adds role-aware reservation approval, automatic Super Admin reservation approval, privileged decision overrides, audit/decision history, global settings, and a Super Admin system-oversight page.
 
@@ -30,7 +30,7 @@ The backend's existing `ensureDatabase()` process creates the additional tables 
 
 `migrations/20261126_super_admin_authority.sql`
 
-Run it in the existing ORGROOM database (Aiven `defaultdb` for production) only if you prefer to apply schema changes manually before restarting the backend. It uses `INSERT IGNORE` for default settings and does not overwrite previously stored global settings.
+Run it in the existing RÉROOM database (Aiven `defaultdb` for production) only if you prefer to apply schema changes manually before restarting the backend. It uses `INSERT IGNORE` for default settings and does not overwrite previously stored global settings.
 
 No existing decision transitions are fabricated. Existing reservation status, `decision_by_user_id`, and `decision_at` values are preserved; new decisions and overrides are recorded in the new history table.
 
@@ -39,7 +39,7 @@ No existing decision transitions are fabricated. Existing reservation status, `d
 1. Back up your existing database.
 2. Keep your existing `.env` outside this ZIP and point it to a local test database for local validation.
 3. Install dependencies using the existing lockfile: `npm ci`.
-4. Start ORGROOM using its existing workflow: `npm run dev`.
+4. Start RÉROOM using its existing workflow: `npm run dev`.
 5. Log in separately as Teacher, regular Admin, and Super Admin, then test the permission matrix and the reservation/override flows.
 6. Confirm the database contains the new settings, audit and reservation history tables after backend startup (or run the migration manually).
 

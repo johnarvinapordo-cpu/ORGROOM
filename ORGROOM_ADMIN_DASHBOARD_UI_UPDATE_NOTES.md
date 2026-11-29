@@ -1,4 +1,4 @@
-# ORGROOM Admin Dashboard UI Update
+# RÉROOM Admin Dashboard UI Update
 
 ## Scope
 Redesigned the Admin Dashboard presentation to align with the existing Teacher dashboard visual system while retaining the Administration identity and existing controls.

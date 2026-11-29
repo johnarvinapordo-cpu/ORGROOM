@@ -1,7 +1,7 @@
 {
-  "name": "ORGROOM — Campus Room Management",
-  "short_name": "ORGROOM",
-  "description": "Campus room reservation and facility management platform.",
+  "name": "RÉROOM — Facility Reservation Platform",
+  "short_name": "RÉROOM",
+  "description": "School room and facility reservation management platform.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
