@@ -17,6 +17,9 @@ import {
 const app = express();
 
 const ORGROOM_TIME_ZONE = 'Asia/Manila';
+// Maximum simultaneous pending requests per Teacher. Can be changed in Render
+// without a code change; defaults to three to prevent room-hoarding.
+const TEACHER_MAX_PENDING_RESERVATIONS = Math.max(1, Math.min(20, Number.parseInt(process.env.TEACHER_MAX_PENDING_RESERVATIONS || '3', 10) || 3));
 
 // DATETIME columns in RÉROOM represent UTC wall-clock values. Add an explicit
 // Z marker in API payloads so clients never parse them as browser-local times.
@@ -2439,7 +2442,7 @@ app.post('/api/reservations', async (req, res) => {
     const duplicateConfirmationProvided = body.confirmDuplicateConflict === true;
     const lockKeys = [
       `${facilityId}|${body.date}`,
-      ...(isTeacherRequest ? [`requester:${user.id}|${body.date}`] : [])
+      ...(isTeacherRequest ? [`requester:${user.id}|${body.date}`, `teacher-pending-limit:${user.id}`] : [])
     ];
 
     const created = await withReservationLock(lockKeys, async connection => {
@@ -2447,6 +2450,23 @@ app.post('/api/reservations', async (req, res) => {
         const [rows] = await connection.query(sql, params);
         return rows;
       };
+
+      if (isTeacherRequest) {
+        const pendingRows = await query(
+          `SELECT COUNT(*) AS pending_count
+           FROM reservations
+           WHERE (user_id=? OR (user_id IS NULL AND LOWER(user_email)=LOWER(?)))
+             AND status='PENDING'`,
+          [Number(user.id), String(user.email || '')]
+        );
+        const pendingCount = Number(pendingRows?.[0]?.pending_count || 0);
+        if (pendingCount >= TEACHER_MAX_PENDING_RESERVATIONS) {
+          throw Object.assign(
+            new Error(`You already have ${pendingCount} pending reservation requests. The limit is ${TEACHER_MAX_PENDING_RESERVATIONS}. Wait for a decision or cancel a pending request before submitting another.`),
+            { status: 429, code: 'TEACHER_PENDING_LIMIT_REACHED', pendingCount, pendingLimit: TEACHER_MAX_PENDING_RESERVATIONS }
+          );
+        }
+      }
 
       const duplicateConflicts = isTeacherRequest
         ? await findRequesterReservationConflicts({
@@ -2489,8 +2509,6 @@ app.post('/api/reservations', async (req, res) => {
         building: facility.building,
         date: body.date,
         timeSlot: body.timeSlot,
-        ignoreRequesterUserId: duplicateFlag && duplicateConfirmationProvided ? Number(user.id) : null,
-        ignoreRequesterEmail: duplicateFlag && duplicateConfirmationProvided ? user.email : '',
         query
       });
 
@@ -2561,7 +2579,8 @@ app.post('/api/reservations', async (req, res) => {
     res.status(error.status || 409).json({
       message: error.message || 'Unable to create reservation.',
       ...(error.code ? { code: error.code } : {}),
-      ...(error.conflicts ? { conflicts: error.conflicts } : {})
+      ...(error.conflicts ? { conflicts: error.conflicts } : {}),
+      ...(error.pendingCount != null ? { pendingCount: error.pendingCount, pendingLimit: error.pendingLimit } : {})
     });
   }
 });

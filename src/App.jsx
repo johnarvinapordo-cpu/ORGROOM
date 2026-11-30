@@ -3730,6 +3730,13 @@ function Requests({
           const superAdmin=isSuperAdmin(user?.role);
           const canReview=!isOwnRequest && (superAdmin ? requesterRole!=='SUPER_ADMIN' : requesterRole==='TEACHER');
           const canEdit=superAdmin || requesterRole==='TEACHER' || isOwnRequest;
+          const requesterOtherActiveReservations=reservations
+            .filter(other => Number(other.dbId)!==Number(r.dbId)
+              && ((r.userId != null && Number(other.userId)===Number(r.userId))
+                || (r.userId == null && String(other.userEmail||'').toLowerCase()===String(r.userEmail||'').toLowerCase()))
+              && ['PENDING','APPROVED'].includes(String(other.status||'').toUpperCase()))
+            .sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+          const requesterPendingCount=requesterOtherActiveReservations.filter(other=>String(other.status).toUpperCase()==='PENDING').length;
           return (
           <div
             className={`request-card ${isOwnRequest?'request-card-self':''} ${focusId && (String(focusId)===String(r.id)||String(focusId)===String(r.dbId))?'request-card-focused':''}`}
@@ -3767,6 +3774,15 @@ function Requests({
                 <small>
                   <b>Purpose:</b> {r.purpose}
                 </small>
+
+                <section className="reroom-requester-activity" aria-label="Requester's other active reservations">
+                  <div><b>Other active reservations:</b> {requesterOtherActiveReservations.length} <span>({requesterPendingCount} pending, {requesterOtherActiveReservations.length-requesterPendingCount} approved)</span></div>
+                  {requesterOtherActiveReservations.length>0 && <ul>
+                    {requesterOtherActiveReservations.map(other=><li key={other.dbId}>
+                      <b>{other.status}</b> · {other.building} — {other.roomName} · {prettyDate(other.date)} · {other.timeSlot}
+                    </li>)}
+                  </ul>}
+                </section>
 
                 {r.duplicateConflictFlag && r.duplicateConflictDetails?.length > 0 && (
                   <section className="reroom-admin-duplicate-warning" role="alert" aria-label="Duplicate booking warning">

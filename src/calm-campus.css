@@ -4399,4 +4399,32 @@ html:not(.dark-mode) .app-shell .reference-action.secondary {
   min-width: 95px;
   justify-content: center;
 }
+/* Requester's other active reservations */
+.reroom-requester-activity {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border: 1px solid #d7e3f3;
+  border-radius: 10px;
+  background: #f4f7fc;
+  color: #263b59;
+  font-size: 13px;
+  line-height: 1.6;
+}
 
+.reroom-requester-activity > div {
+  margin-bottom: 6px;
+}
+
+.reroom-requester-activity span {
+  color: #64748b;
+}
+
+.reroom-requester-activity ul {
+  margin: 6px 0 0;
+  padding-left: 20px;
+}
+
+.reroom-requester-activity li {
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
