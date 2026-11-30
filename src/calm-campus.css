@@ -4379,3 +4379,24 @@ html:not(.dark-mode) .app-shell .reference-action.secondary {
 }
 .app-shell .reference-action b { font-size: 13.5px !important; font-weight: 700; }
 .app-shell .reference-action svg { width: 17px !important; height: 17px !important; }
+
+/* Fix: Keep Admin and Super Admin Approve/Reject buttons on one line */
+.app-shell .request-actions {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: 100%;
+}
+
+.app-shell .request-actions .approve-btn,
+.app-shell .request-actions .reject-btn {
+  display: inline-flex !important;
+  flex: 0 0 auto !important;
+  white-space: nowrap !important;
+  min-width: 95px;
+  justify-content: center;
+}
+
