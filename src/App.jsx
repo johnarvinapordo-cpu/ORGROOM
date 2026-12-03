@@ -429,12 +429,14 @@ function Sidebar({
           ['rooms','Available Rooms',DoorOpen],
           ['reservations','Reservations',ClipboardList],
           ['requests','Requests',ShieldCheck],
+          ['person-finder','Person Finder',Users],
         ]
       : [
           ['home','Overview',LayoutDashboard],
           ['calendar','Calendar',CalendarDays],
           ['rooms','Available Rooms',DoorOpen],
           ['reservations','My reservations',ClipboardList],
+          ['person-finder','Person Finder',Users],
         ];
 
   return (
@@ -555,22 +557,30 @@ function Sidebar({
    ============================================================ */
 
 function MobileBottomNav({tab,setTab,user}){
-  const items = hasAdminAccess(user.role)
+  const items = isSuperAdmin(user.role)
+    ? [
+        ['home','Home',LayoutDashboard],
+        ['schedule-maker','Schedule',CalendarDays],
+        ['facility-management','Facilities',Building2],
+        ['reservations','Records',ClipboardList],
+        ['user-management','Accounts',Users],
+        ['profile','Profile',UserRound]
+      ]
+    : hasAdminAccess(user.role)
     ? [
         ['home','Home',LayoutDashboard],
         ['requests','Requests',ShieldCheck],
         ['reservations','Reservations',ClipboardList],
-        ['rooms','Available Rooms',DoorOpen],
-        ['room-usage','Usage Check',ShieldCheck],
-        ['user-management','Users',Users],
-        ...(isSuperAdmin(user.role) ? [['system-oversight','System',Crown]] : []),
+        ['person-finder','Finder',Users],
+        ['rooms','Rooms',DoorOpen],
         ['profile','Profile',UserRound]
       ]
     : [
         ['home','Home',LayoutDashboard],
         ['calendar','Calendar',CalendarDays],
-        ['rooms','Available Rooms',DoorOpen],
+        ['rooms','Rooms',DoorOpen],
         ['reservations','Reservations',ClipboardList],
+        ['person-finder','Finder',Users],
         ['profile','Profile',UserRound]
       ];
 
@@ -609,13 +619,12 @@ function AdminSidebar({
 
   const items=[
     ['home','Dashboard',LayoutDashboard],
-    ['requests','Pending requests',ShieldCheck],
+    ['requests','Teacher requests',ShieldCheck],
     ['reservations','Reservations',ClipboardList],
-    ['rooms','Facilities',DoorOpen],
+    ['rooms','Room availability',DoorOpen],
+    ['person-finder','Person Finder',Users],
     ['calendar','Room calendar',CalendarDays],
     ['room-usage','Room Usage Check',ShieldCheck],
-    ['user-management','User Management',Users],
-    ...(isSuperAdmin(user.role) ? [['system-oversight','System oversight',Crown]] : []),
   ];
 
   const pendingCount=0;
@@ -630,7 +639,7 @@ function AdminSidebar({
           </div>
           <div className="brand-copy">
             <b>RÉROOM</b>
-            <span>Admin control center</span>
+            <span>Reservation operations</span>
           </div>
           <button
             className="sidebar-collapse-btn"
@@ -649,13 +658,13 @@ function AdminSidebar({
           </button>
         </div>
 
-        <div className={`admin-role-badge ${isSuperAdmin(user.role) ? 'admin-role-badge-super' : ''}`}>
-          {isSuperAdmin(user.role) ? <Crown/> : <ShieldCheck/>}
-          <span>{isSuperAdmin(user.role)?'Super Administrator':'Administrator'}</span>
+        <div className="admin-role-badge">
+          <ShieldCheck/>
+          <span>Administrator</span>
         </div>
       </div>
 
-      <div className="side-label">Management</div>
+      <div className="side-label">Reservation operations</div>
 
       <nav data-guide-target="navigation">
         {items.map(([id,label,Icon])=>(
@@ -679,9 +688,9 @@ function AdminSidebar({
       </nav>
 
       <div className="admin-side-summary">
-        <span>OPERATIONS</span>
-        <b>Keep campus spaces moving.</b>
-        <p>Review requests, monitor rooms, and manage reservations from one place.</p>
+        <span>ADMIN WORKSPACE</span>
+        <b>Reservation approval and monitoring.</b>
+        <p>Review Teacher requests, monitor room usage, and coordinate daily operations.</p>
       </div>
 
       <div className="side-spacer"/>
@@ -710,6 +719,55 @@ function AdminSidebar({
   );
 }
 
+
+function SuperAdminSidebar({
+  tab, setTab, user, onLogout, mobileOpen, setMobileOpen,
+  sidebarCollapsed, setSidebarCollapsed
+}) {
+  const items = [
+    ['home','System dashboard',LayoutDashboard],
+    ['facility-management','Facility management',Building2],
+    ['schedule-maker','Schedule Maker',CalendarDays],
+    ['reservations','Reservation oversight',ClipboardList],
+    ['user-management','Admin & Teacher accounts',Users],
+    ['system-settings','System settings',Settings],
+    ['audit-log','Audit logs',ClipboardList],
+    ['person-finder','Person Finder',Users],
+  ];
+  return (
+    <aside className={`sidebar admin-sidebar super-admin-sidebar ${mobileOpen?'open':''} ${sidebarCollapsed?'collapsed':''}`}>
+      <div className="admin-brand-block">
+        <div className="side-brand brand">
+          <div className="brand-mark admin-brand-mark"><img src="/icons/orgroom.svg" alt="" aria-hidden="true"/></div>
+          <div className="brand-copy"><b>RÉROOM</b><span>System management</span></div>
+          <button className="sidebar-collapse-btn" onClick={()=>setSidebarCollapsed(v=>!v)} title={sidebarCollapsed?'Expand sidebar':'Collapse sidebar'} aria-label={sidebarCollapsed?'Expand sidebar':'Collapse sidebar'} aria-expanded={!sidebarCollapsed}>{sidebarCollapsed?<ChevronRight/>:<ChevronLeft/>}</button>
+          <button className="mobile-close" onClick={()=>setMobileOpen(false)}><X/></button>
+        </div>
+        <div className="admin-role-badge admin-role-badge-super"><Crown/><span>Super Administrator</span></div>
+      </div>
+      <div className="side-label">System & facility management</div>
+      <nav data-guide-target="navigation">
+        {items.map(([id,label,Icon])=>(
+          <button key={id} data-guide-target={`nav-${id}`} className={tab===id?'active':''} title={sidebarCollapsed?label:undefined} onClick={()=>{setTab(id);setMobileOpen(false);}}>
+            <Icon/><span>{label}</span>
+          </button>
+        ))}
+      </nav>
+      <div className="admin-side-summary super-admin-side-summary">
+        <span>SUPER ADMIN WORKSPACE</span>
+        <b>System and facility management.</b>
+        <p>Oversee facilities, schedules, accounts, configuration, and system activity.</p>
+      </div>
+      <div className="side-spacer"/>
+      <div className="side-profile admin-side-profile" onClick={()=>{setTab('profile');setMobileOpen(false);}}>
+        <div className="avatar">{initials(user.name)}</div>
+        <div className="side-user"><b>{user.name}</b><span>Super Admin · {user.org}</span></div>
+        <Settings/>
+      </div>
+      <button className="logout-btn" onClick={onLogout}><LogOut/><span>Sign out</span></button>
+    </aside>
+  );
+}
 
 /* ============================================================
    GLOBAL SMART SEARCH
@@ -907,6 +965,101 @@ function GlobalSearch({user,onSelect,onSubmit}){
       {mobileOpen && <div className="global-search-mobile-panel"><div className="global-search-mobile-head">{inputMarkup(true)}<button type="button" className="global-search-mobile-close" onClick={()=>{setMobileOpen(false);setOpen(false);}} aria-label="Close search"><X/></button></div>{suggestionPanel}</div>}
     </div>
   );
+}
+
+function PersonFinder({user,initialSearch=''}){
+  const [query,setQuery]=useState(initialSearch||'');
+  useEffect(()=>{if(initialSearch)setQuery(initialSearch);},[initialSearch]);
+  const [people,setPeople]=useState([]);
+  const [selected,setSelected]=useState(null);
+  const [detail,setDetail]=useState(null);
+  const [loading,setLoading]=useState(false);
+  const [detailLoading,setDetailLoading]=useState(false);
+  const [error,setError]=useState('');
+  const [date,setDate]=useState('');
+  const [time,setTime]=useState('');
+  const [building,setBuilding]=useState('');
+  const [roomFilter,setRoomFilter]=useState('');
+  const [lookup,setLookup]=useState(null);
+  const [filterOptions,setFilterOptions]=useState({buildings:[],rooms:[]});
+  const canViewHistory=['admin','super_admin'].includes(String(user?.role||'').toLowerCase());
+
+  useEffect(()=>{
+    let active=true;
+    api('/api/person-finder/filters').then(data=>{if(active)setFilterOptions({buildings:data.buildings||[],rooms:data.rooms||[]});}).catch(err=>{if(active)setError(err.message||'Unable to load room filters.');});
+    return()=>{active=false;};
+  },[]);
+
+  useEffect(()=>{
+    const trimmed=query.trim();
+    if(trimmed.length<2){setPeople([]);setError('');setLoading(false);return;}
+    const controller=new AbortController();
+    const timer=setTimeout(()=>{
+      setLoading(true);setError('');
+      api(`/api/person-finder/people?q=${encodeURIComponent(trimmed)}`,{signal:controller.signal})
+        .then(data=>{setPeople(data.people||[]);setLoading(false);})
+        .catch(err=>{if(err.name!=='AbortError'){setError(err.message||'Unable to search personnel.');setLoading(false);}});
+    },280);
+    return()=>{clearTimeout(timer);controller.abort();};
+  },[query]);
+
+  const loadPerson=async(person, filters={})=>{
+    if(!person)return;
+    setSelected(person);setDetail(null);setLookup(null);setError('');setDetailLoading(true);
+    const params=new URLSearchParams();
+    if(filters.date)params.set('date',filters.date);
+    if(filters.time)params.set('time',filters.time);
+    if(filters.building)params.set('building',filters.building);
+    if(filters.room)params.set('room',filters.room);
+    try{const result=await api(`/api/person-finder/people/${person.id}${params.toString()?`?${params}`:''}`);setDetail(result);if(filters.date)setLookup(result.selected);}
+    catch(err){setError(err.message||'Unable to load scheduled locations.');}
+    finally{setDetailLoading(false);}
+  };
+
+  useEffect(()=>{
+    if(!selected)return;
+    const refresh=()=>loadPerson(selected,{date,time,building,room:roomFilter});
+    // Existing SSE endpoint requires an Authorization header that browser
+    // EventSource cannot attach. Use lightweight authenticated polling instead.
+    const timer=setInterval(refresh,20000);
+    return()=>clearInterval(timer);
+  },[selected?.id,date,time,building,roomFilter]);
+
+  const runLookup=()=>{
+    if(!date){setError('Choose a date first.');return;}
+    if(!time){setError('Choose a time first.');return;}
+    loadPerson(selected,{date,time,building,room:roomFilter});
+  };
+  const clearFilters=()=>{setDate('');setTime('');setBuilding('');setRoomFilter('');setLookup(null);if(selected)loadPerson(selected);};
+  const availableRooms=filterOptions.rooms.filter(room=>!building||String(room.building||'').trim().toLowerCase()===building.trim().toLowerCase());
+  const ReservationCard=({item})=><article className="pf-reservation-card"><div className="pf-reservation-date"><CalendarDays size={16}/><b>{formatManilaDate(`${item.date}T12:00:00+08:00`)}</b><span className="pf-approved">APPROVED</span></div><div className="pf-reservation-place"><MapPin size={17}/><div><b>{item.roomName}</b><span>{item.building||'Building not specified'}{item.floor?` · ${item.floor}`:''}</span></div></div><div className="pf-reservation-time"><Clock3 size={15}/>{item.startTime} – {item.endTime}</div></article>;
+  const Section=({title,subtitle,items,empty,kind})=><section className={`pf-timeline-section pf-${kind}`}><div className="pf-section-heading"><div><span>{title}</span><small>{subtitle}</small></div><b>{items.length}</b></div>{items.length?<div className="pf-reservation-list">{items.map(item=><ReservationCard key={item.id} item={item}/>)}</div>:<div className="pf-empty-inline">{empty}</div>}</section>;
+
+  return <div className="page person-finder-page">
+    <div className="pf-privacy-note"><Info size={17}/><span>Person Finder shows <b>scheduled room locations only</b>. An approved reservation does not confirm physical presence.</span></div>
+    <section className="pf-search-panel"><div className="pf-search-heading"><div className="pf-search-icon"><Users size={22}/></div><div><h2>Find personnel</h2><p>Search registered CMDI accounts by first name, last name, or full name.</p></div></div><label className="pf-search-box"><Search size={19}/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search personnel by name…" aria-label="Search personnel by name"/><kbd>2+ characters</kbd></label>
+      {loading&&<div className="pf-search-state"><span className="global-search-spinner"/> Searching registered accounts…</div>}
+      {error&&<div className="alert danger"><CircleAlert size={17}/>{error}</div>}
+      {query.trim().length<2&&!selected&&<div className="pf-search-hint">Enter at least two characters to search active registered accounts.</div>}
+      {!loading&&query.trim().length>=2&&people.length===0&&!error&&<div className="pf-search-hint">No matching personnel found. Check the spelling and try again.</div>}
+      {people.length>0&&<div className="pf-people-results">{people.map(person=>{const current=person.currentScheduledLocations||[];return <button key={person.id} className={`pf-person-result ${selected?.id===person.id?'active':''}`} onClick={()=>loadPerson(person)}><span className="pf-person-avatar">{initials(person.name)}</span><span className="pf-person-copy"><b>{person.name}</b><small>{displayRole(person.role)}</small>{current.length>0&&<em><MapPin size={13}/>{current.length>1?'Multiple approved reservations now':`${current[0].roomName} · ${current[0].building}`}</em>}</span><ChevronRight size={18}/></button>;})}</div>}
+    </section>
+    {selected&&<>
+      <section className="pf-profile-card"><span className="pf-person-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">PERSONNEL RECORD</span><h2>{selected.name}</h2><p>{displayRole(selected.role)} · Scheduled location overview</p></div><button className="outline-btn pf-clear-person" onClick={()=>{setSelected(null);setDetail(null);setLookup(null);}}>Clear selection</button></section>
+      {detailLoading&&!detail&&<div className="pf-loading-panel"><span className="global-search-spinner"/> Loading approved reservation records…</div>}
+      {detail&&<>
+        <section className="pf-current-panel"><div className="pf-current-heading"><div><span className="eyebrow">NOW</span><h3>Current scheduled location</h3></div><span className="pf-live-label"><i/> Based on approved reservation</span></div>
+          {detail.current.length===0?<div className="pf-no-current"><MapPin size={21}/><div><b>No current scheduled location.</b><span>This person has no approved reservation covering the current Asia/Manila time.</span></div></div>:<div className="pf-current-grid">{detail.current.map(item=><ReservationCard key={item.id} item={item}/>)}</div>}
+          {detail.current.length>1&&<div className="pf-conflict-note"><AlertTriangle size={16}/> Multiple approved reservations overlap this time. The system is showing all matches rather than choosing one location.</div>}
+        </section>
+        <div className="pf-timeline-grid"><Section title="EARLIER" subtitle="Previous approved reservations" items={detail.earlier} empty={detail.permissions.canViewHistory?'No previous approved reservations.':'Earlier reservation history is available only to the account owner and authorized administrators.'} kind="earlier"/><Section title="LATER" subtitle="Upcoming approved reservations" items={detail.later} empty="No upcoming approved reservations." kind="later"/></div>
+        <section className="pf-filter-panel"><div className="pf-filter-heading"><div><h3>Find a scheduled location</h3><p>Choose a date and time to check approved room reservations.</p></div><span className="pf-timezone">Asia/Manila</span></div><div className="pf-filter-controls"><label>Date<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label><label>Time<input type="time" value={time} onChange={e=>setTime(e.target.value)}/></label><label>Building (optional)<select value={building} onChange={e=>{setBuilding(e.target.value);setRoomFilter('');}}><option value="">All buildings</option>{filterOptions.buildings.map(value=><option key={value} value={value}>{value}</option>)}</select></label><label>Room (optional)<select value={roomFilter} onChange={e=>setRoomFilter(e.target.value)}><option value="">All rooms</option>{availableRooms.map(room=><option key={room.id} value={room.name}>{room.name} · {room.building}</option>)}</select></label><button className="primary-btn" onClick={runLookup}><Search size={16}/> Find location</button><button className="outline-btn" onClick={clearFilters}>Clear</button></div>
+          {lookup&&<div className="pf-lookup-result"><b>{lookup.matches.length===0?'No scheduled room location found for the selected date and time.':lookup.matches.length===1?'Scheduled location found':'Multiple approved reservations match this date and time.'}</b>{lookup.matches.length>0&&<div className="pf-current-grid">{lookup.matches.map(item=><ReservationCard key={item.id} item={item}/>)}</div>}{lookup.conflict&&<small>Overlapping approved reservations are shown together; no single location is assumed.</small>}</div>}
+        </section>
+      </>}
+    </>}
+    {!selected&&<div className="pf-first-state"><UserRound size={25}/><b>Select a person to view scheduled room locations</b><span>Only approved reservations appear in the timeline.</span></div>}
+  </div>;
 }
 
 function SearchResultsPage({query,user,onSelect}){
@@ -1266,7 +1419,7 @@ function AdminDashboard({
   loading
 }){
 
-  const pending=reservations.filter(r=>r.status==='PENDING');
+  const pending=reservations.filter(r=>r.status==='PENDING' && String(r.userRole||'TEACHER').toUpperCase()==='TEACHER');
   const approved=reservations.filter(r=>r.status==='APPROVED');
   const rejected=reservations.filter(r=>r.status==='REJECTED');
   const available=rooms.filter(r=>r.status==='AVAILABLE');
@@ -1280,8 +1433,8 @@ function AdminDashboard({
       <section className="admin-welcome admin-campus-welcome" data-guide-target="dashboard-overview">
         <div className="admin-welcome-copy">
           <span className="eyebrow">ADMINISTRATION</span>
-          <h2>Operations control center</h2>
-          <p>Monitor campus room activity, review requests, and keep reservations moving.</p>
+          <h2>Reservation Approval and Monitoring</h2>
+          <p>Manage Teacher reservation requests, review approvals, monitor room usage, and coordinate daily reservation operations.</p>
         </div>
 
         <div className="admin-header-actions">
@@ -1291,7 +1444,7 @@ function AdminDashboard({
           </button>
           <button className="primary-btn" onClick={()=>setTab('requests')}>
             <ShieldCheck/>
-            Review requests
+            Review Teacher requests
           </button>
         </div>
       </section>
@@ -1300,9 +1453,9 @@ function AdminDashboard({
         <div className="admin-stat-card admin-stat-alert" onClick={()=>setTab('requests')}>
           <div className="admin-stat-icon"><ShieldCheck/></div>
           <div>
-            <span>Pending requests</span>
+            <span>Pending Teacher requests</span>
             <strong>{pending.length}</strong>
-            <small>Requires admin review</small>
+            <small>Requires your review</small>
           </div>
           <ChevronRight/>
         </div>
@@ -1342,11 +1495,11 @@ function AdminDashboard({
           <div className="admin-panel-head">
             <div>
               <span className="eyebrow">ACTION QUEUE</span>
-              <h3>Requests needing attention</h3>
-              <p>Review the newest reservation requests first.</p>
+              <h3>Teacher requests needing attention</h3>
+              <p>Review the newest Teacher reservation requests first.</p>
             </div>
             <button className="text-btn" onClick={()=>setTab('requests')}>
-              Open queue <ChevronRight/>
+              Open Teacher queue <ChevronRight/>
             </button>
           </div>
 
@@ -1385,13 +1538,13 @@ function AdminDashboard({
 
           <button className="admin-action-card" onClick={()=>setTab('rooms')}>
             <span className="admin-action-icon"><DoorOpen/></span>
-            <span><b>Manage facilities</b><small>{rooms.length} rooms in the system</small></span>
+            <span><b>Monitor room availability</b><small>{rooms.length} rooms in the system</small></span>
             <ChevronRight/>
           </button>
 
           <button className="admin-action-card" onClick={()=>setTab('reservations')}>
             <span className="admin-action-icon"><ClipboardList/></span>
-            <span><b>Reservation management</b><small>{reservations.length} reservation records</small></span>
+            <span><b>Reservation monitoring</b><small>{reservations.length} reservation records</small></span>
             <ChevronRight/>
           </button>
 
@@ -1471,6 +1624,50 @@ function AdminDashboard({
   );
 }
 
+
+function SuperAdminDashboard({ rooms, reservations, weekly, setTab, onRefresh, loading }) {
+  const approved = reservations.filter(row => row.status === 'APPROVED');
+  const pending = reservations.filter(row => row.status === 'PENDING');
+  const available = rooms.filter(row => String(row.status || '').toUpperCase() === 'AVAILABLE');
+  const today = manilaTodayISO();
+  const todayApproved = approved.filter(row => row.date === today);
+  const recent = [...reservations].sort((a,b)=>String(b.submittedAt||b.date||'').localeCompare(String(a.submittedAt||a.date||''))).slice(0,6);
+  return <div className="page admin-page super-admin-dashboard" data-guide-target="dashboard-overview">
+    <section className="admin-welcome admin-campus-welcome sa-dashboard-welcome">
+      <div className="admin-welcome-copy">
+        <span className="eyebrow">SUPER ADMINISTRATION</span>
+        <h2>System and Facility Management</h2>
+        <p>Oversee the entire ORGROOM system, manage facilities and room configurations, control weekly schedules, and supervise administrative operations.</p>
+      </div>
+      <div className="admin-header-actions">
+        <button className="outline-btn" onClick={onRefresh} disabled={loading}><RefreshCw className={loading?'spin':''}/>Refresh data</button>
+        <button className="primary-btn" onClick={()=>setTab('schedule-maker')}><CalendarDays/>Open Schedule Maker</button>
+      </div>
+    </section>
+    <div className="admin-stat-grid sa-dashboard-stat-grid">
+      <button type="button" className="admin-stat-card" onClick={()=>setTab('facility-management')}><div className="admin-stat-icon"><Building2/></div><div><span>Facilities and rooms</span><strong>{rooms.length}</strong><small>{available.length} currently available</small></div><ChevronRight/></button>
+      <button type="button" className="admin-stat-card" onClick={()=>setTab('reservations')}><div className="admin-stat-icon"><ClipboardList/></div><div><span>Reservation records</span><strong>{reservations.length}</strong><small>{approved.length} approved · {pending.length} pending</small></div><ChevronRight/></button>
+      <button type="button" className="admin-stat-card" onClick={()=>setTab('schedule-maker')}><div className="admin-stat-icon"><CalendarDays/></div><div><span>Weekly schedule entries</span><strong>{weekly.length}</strong><small>Existing room schedules</small></div><ChevronRight/></button>
+      <button type="button" className="admin-stat-card"><div className="admin-stat-icon"><CheckCircle2/></div><div><span>Approved today</span><strong>{todayApproved.length}</strong><small>Current database records</small></div></button>
+    </div>
+    <div className="admin-dashboard-grid">
+      <section className="panel admin-panel admin-actions-panel">
+        <div className="admin-panel-head"><div><span className="eyebrow">SYSTEM CONTROLS</span><h3>Management workspace</h3><p>Direct access to the Super Admin tools.</p></div></div>
+        <button className="admin-action-card" onClick={()=>setTab('facility-management')}><span className="admin-action-icon"><Building2/></span><span><b>Facility and room management</b><small>Edit official room details and facility status.</small></span><ChevronRight/></button>
+        <button className="admin-action-card" onClick={()=>setTab('schedule-maker')}><span className="admin-action-icon"><CalendarDays/></span><span><b>Schedule Maker</b><small>Create, edit, and deactivate weekly room schedules.</small></span><ChevronRight/></button>
+        <button className="admin-action-card" onClick={()=>setTab('user-management')}><span className="admin-action-icon"><Users/></span><span><b>Admin and Teacher accounts</b><small>Manage administrative and teacher accounts.</small></span><ChevronRight/></button>
+        <button className="admin-action-card" onClick={()=>setTab('system-settings')}><span className="admin-action-icon"><Settings/></span><span><b>System settings</b><small>Configure account capacity and reservation hours.</small></span><ChevronRight/></button>
+        <button className="admin-action-card" onClick={()=>setTab('audit-log')}><span className="admin-action-icon"><ClipboardList/></span><span><b>Audit logs and monitoring</b><small>Review recorded system and administrative activity.</small></span><ChevronRight/></button>
+      </section>
+      <section className="panel admin-panel admin-activity-panel">
+        <div className="admin-panel-head"><div><span className="eyebrow">SYSTEM OVERSIGHT</span><h3>Recent reservation activity</h3><p>Read-only view of the latest reservation records.</p></div><button className="text-btn" onClick={()=>setTab('reservations')}>All records <ChevronRight/></button></div>
+        {recent.map(row=><div className="admin-activity-row" key={row.id}><div className="admin-activity-dot"/><div><b>{row.roomName}</b><span>{row.userName} · {prettyDate(row.date)} · {row.timeSlot}</span></div><Status value={row.status}/></div>)}
+        {!recent.length&&<div className="admin-clear-state"><ClipboardList/><div><b>No reservation records</b><span>Existing reservations will appear here.</span></div></div>}
+      </section>
+    </div>
+    <div className="admin-summary-strip"><div><span>Available facilities</span><b>{available.length}</b></div><div><span>Approved reservations</span><b>{approved.length}</b></div><div><span>Weekly schedules</span><b>{weekly.length}</b></div><div><span>Pending records for oversight</span><b>{pending.length}</b></div></div>
+  </div>;
+}
 
 /* ============================================================
    ROOM / BUILDING DISPLAY NORMALIZATION
@@ -2145,15 +2342,18 @@ function RoomCard({room,onBook,focused=false}){
 function ReservationModal({
   room,
   initialDate,
+  initialTimeSlot,
   user,
   onClose,
   onCreated,
   requestConfirmation
 }){
 
+  const selectedSlotParts=String(initialTimeSlot||'').split(/\s*(?:-|–|—|to)\s*/i);
   const [form,setForm]=useState({
     ...emptyForm,
     date:initialDate || localTodayISO(),
+    ...(selectedSlotParts.length>=2?{startTime:selectedSlotParts[0],endTime:selectedSlotParts[1]}:{}),
     orgName:user.org,
     eventType:'Academic Lecture',
     attendees:30
@@ -2170,10 +2370,11 @@ function ReservationModal({
   const initialForm=useMemo(()=>({
     ...emptyForm,
     date:initialDate || localTodayISO(),
+    ...(selectedSlotParts.length>=2?{startTime:selectedSlotParts[0],endTime:selectedSlotParts[1]}:{}),
     orgName:user.org,
     eventType:'Academic Lecture',
     attendees:30
-  }),[user.org,user.role,initialDate]);
+  }),[user.org,user.role,initialDate,initialTimeSlot]);
   const isDirty=JSON.stringify(form)!==JSON.stringify(initialForm);
   const handleClose=()=>{
     if(!isDirty||!requestConfirmation){onClose();return;}
@@ -2724,459 +2925,148 @@ function Calendar({
   focusInstructor=null,
   onClearInstructorSearch
 }){
-
   const todayISO=manilaTodayISO();
   const [todayYear,todayMonth,todayDay]=todayISO.split('-').map(Number);
   const today=new Date(Date.UTC(todayYear,todayMonth-1,todayDay,12));
-
-  const toLocalISO=(value)=>{
-    const d=value instanceof Date ? value : new Date(value);
-    const y=d.getUTCFullYear();
-    const m=String(d.getUTCMonth()+1).padStart(2,'0');
-    const day=String(d.getUTCDate()).padStart(2,'0');
-    return `${y}-${m}-${day}`;
-  };
-
+  const toISO=value=>`${value.getUTCFullYear()}-${String(value.getUTCMonth()+1).padStart(2,'0')}-${String(value.getUTCDate()).padStart(2,'0')}`;
   const [selectedDate,setSelectedDate]=useState(today);
-  const [viewMonth,setViewMonth]=useState(
-    new Date(Date.UTC(todayYear,todayMonth-1,1,12))
-  );
-  const [expandedBuilding,setExpandedBuilding]=useState(null);
-
-  const selectedISO=toLocalISO(selectedDate);
-  const validRooms=rooms
-    .filter(room=>!isBuildingOnlyFacility(room))
-    .map(room=>roomDisplayData(room));
-
-  const grouped=groupRoomsByBuilding(validRooms);
-
-  const schedulesForDate=(dateISO)=>{
-    const date=new Date(`${dateISO}T12:00:00Z`);
-    const dayName=date.toLocaleDateString('en-US',{weekday:'long',timeZone:'UTC'});
-
-    return weekly.filter(
-      schedule=>{
-        if(schedule.dayOfWeek!==dayName) return false;
-        if(schedule.termStart && dateISO < schedule.termStart) return false;
-        if(schedule.termEnd && dateISO > schedule.termEnd) return false;
-        return true;
-      }
-    );
-  };
-
-  const reservationsForDate=(dateISO)=>reservations.filter(
-    reservation=>
-      reservation.date===dateISO &&
-      (
-        reservation.status==='APPROVED' ||
-        reservation.status==='PENDING'
-      )
-  );
-
-  const parseTimeValue=(value)=>{
-    const text=String(value||'').trim();
-    const m=text.match(/^(\d{1,2}):(\d{2})(?:\s*(AM|PM))?$/i);
-
-    if(!m) return NaN;
-
-    let hour=Number(m[1]);
-    const minute=Number(m[2]);
-    const meridiem=m[3]?.toUpperCase();
-
-    if(minute>59) return NaN;
-
-    if(meridiem){
-      if(hour<1 || hour>12) return NaN;
-      if(meridiem==='PM' && hour!==12) hour+=12;
-      if(meridiem==='AM' && hour===12) hour=0;
-    }
-
-    return hour*60+minute;
-  };
-
-  const reservationIntervals=(reservation)=>{
-    const parts=String(reservation.timeSlot||'').split(/\s*(?:-|–|—|to)\s*/i);
-    if(parts.length<2) return [];
-
-    const start=parseTimeValue(parts[0]);
-    const end=parseTimeValue(parts[1]);
-
-    if(Number.isNaN(start) || Number.isNaN(end) || end<=start)
-      return [];
-
-    return [[start,end]];
-  };
-
-  const mergeIntervals=(intervals)=>{
-    const sorted=intervals
-      .filter(([start,end])=>Number.isFinite(start)&&Number.isFinite(end)&&end>start)
-      .sort((a,b)=>a[0]-b[0]);
-
-    const merged=[];
-
-    sorted.forEach(([start,end])=>{
-      const last=merged[merged.length-1];
-
-      if(!last || start>last[1])
-        merged.push([start,end]);
-      else
-        last[1]=Math.max(last[1],end);
-    });
-
-    return merged;
-  };
-
-  const roomAvailability=(room,dateISO=selectedISO)=>{
-    const result=availabilityForRoom(room,{weekly,reservations,dateISO,calendarIndicators:true});
-    const merged=mergeIntervals(result.intervals.map(([start,end])=>[start,end]));
-    if(result.status==='UNAVAILABLE') return {key:'unavailable',label:'Not Available',className:'calendar-availability-unavailable',intervals:merged};
-    const operatingStart = RESERVATION_WINDOW_START_MINUTES;
-const operatingEnd = RESERVATION_WINDOW_END_MINUTES;
-    const covered=merged.reduce((sum,[start,end])=>sum+Math.max(0,Math.min(end,operatingEnd)-Math.max(start,operatingStart)),0);
-    if(covered>=operatingEnd-operatingStart) return {key:'unavailable',label:'Not Available',className:'calendar-availability-unavailable',intervals:merged};
-    if(merged.length) return {key:'limited',label:'Limited Availability',className:'calendar-availability-limited',intervals:merged};
-    return {key:'available',label:'Available',className:'calendar-availability-available',intervals:[]};
-  };
-
-  const groupedFacilityRooms=grouped
-    .map(([buildingName,buildingRooms])=>[
-      buildingName,
-      buildingRooms.map(room=>({
-        room,
-        availability:roomAvailability(room)
-      }))
-    ]);
-
-  const availabilityCounts=groupedFacilityRooms.reduce(
-    (totals,[,buildingRooms])=>{
-      buildingRooms.forEach(({availability})=>{
-        totals[availability.key]+=1;
-      });
-      return totals;
-    },
-    {available:0,limited:0,unavailable:0}
-  );
-
-  const dayAvailability=(dateISO)=>{
-    const statuses=validRooms.map(room=>roomAvailability(room,dateISO).key);
-
-    if(!statuses.length) return null;
-    if(statuses.every(status=>status==='unavailable')) return 'unavailable';
-    if(statuses.some(status=>status!=='available')) return 'limited';
-    return 'available';
-  };
-
-  const monthLabel=viewMonth.toLocaleDateString(
-    'en-US',
-    {month:'long',year:'numeric',timeZone:'UTC'}
-  );
-
-  const firstDay=new Date(Date.UTC(viewMonth.getUTCFullYear(),viewMonth.getUTCMonth(),1)).getUTCDay();
-  const daysInMonth=new Date(
-    Date.UTC(viewMonth.getUTCFullYear(),viewMonth.getUTCMonth()+1,0)
-  ).getUTCDate();
-
-  const calendarCells=[];
+  const [viewMonth,setViewMonth]=useState(new Date(Date.UTC(todayYear,todayMonth-1,1,12)));
+  const [availabilityData,setAvailabilityData]=useState({});
+  const [availabilityLoading,setAvailabilityLoading]=useState(false);
+  const [availabilityError,setAvailabilityError]=useState('');
+  const [preferredStart,setPreferredStart]=useState('');
+  const [preferredEnd,setPreferredEnd]=useState('');
+  const [showUnavailable,setShowUnavailable]=useState(false);
+  const [availabilityRetry,setAvailabilityRetry]=useState(0);
+  const selectedISO=toISO(selectedDate);
+  const monthLabel=viewMonth.toLocaleDateString('en-US',{month:'long',year:'numeric',timeZone:'UTC'});
+  const firstDay=new Date(Date.UTC(viewMonth.getUTCFullYear(),viewMonth.getUTCMonth(),1,12)).getUTCDay();
+  const daysInMonth=new Date(Date.UTC(viewMonth.getUTCFullYear(),viewMonth.getUTCMonth()+1,0,12)).getUTCDate();
   const totalCalendarCells=Math.ceil((firstDay+daysInMonth)/7)*7;
+  const gridStart=new Date(Date.UTC(viewMonth.getUTCFullYear(),viewMonth.getUTCMonth(),1-firstDay,12));
+  const gridEnd=new Date(Date.UTC(gridStart.getUTCFullYear(),gridStart.getUTCMonth(),gridStart.getUTCDate()+totalCalendarCells-1,12));
+  const rangeStart=toISO(gridStart), rangeEnd=toISO(gridEnd);
 
-  for(let index=0;index<totalCalendarCells;index++){
-    const dayNumber=index-firstDay+1;
+  useEffect(()=>{
+    let cancelled=false;
+    let first=true;
+    const refresh=async()=>{
+      if(first&&!cancelled)setAvailabilityLoading(true);
+      try{
+        const result=await api(`/api/facility-availability?startDate=${encodeURIComponent(rangeStart)}&endDate=${encodeURIComponent(rangeEnd)}`);
+        if(cancelled)return;
+        setAvailabilityData(result.days||{});
+        setAvailabilityError('');
+      }catch(error){
+        if(cancelled)return;
+        setAvailabilityError(error.message||'Unable to load live facility availability.');
+      }finally{
+        if(!cancelled&&first)setAvailabilityLoading(false);
+        first=false;
+      }
+    };
+    refresh();
+    const timer=setInterval(refresh,15000);
+    const onFocus=()=>refresh();
+    window.addEventListener('focus',onFocus);
+    return()=>{cancelled=true;clearInterval(timer);window.removeEventListener('focus',onFocus);};
+  },[rangeStart,rangeEnd,rooms,reservations,weekly,availabilityRetry]);
 
-    if(dayNumber<1 || dayNumber>daysInMonth){
-      calendarCells.push(null);
-      continue;
-    }
-
-    const cellDate=new Date(Date.UTC(
-      viewMonth.getUTCFullYear(),
-      viewMonth.getUTCMonth(),
-      dayNumber,
-      12
-    ));
-
-    const cellISO=toLocalISO(cellDate);
-    const isToday=cellISO===toLocalISO(today);
-    const isSelected=cellISO===selectedISO;
-
-    calendarCells.push({
-      date:cellDate,
-      iso:cellISO,
-      day:dayNumber,
-      isToday,
-      isSelected,
-      availability:dayAvailability(cellISO)
-    });
-  }
-
-  const selectDate=(cellDate)=>{
-    setSelectedDate(cellDate);
+  const selectedDay=availabilityData[selectedISO];
+  const facilities=selectedDay?.facilities||[];
+  const availableFacilities=facilities.filter(item=>!isBuildingOnlyFacility(item)&&item.operating&&item.availableSlots?.length);
+  const unavailableFacilities=facilities.filter(item=>!isBuildingOnlyFacility(item)&&(!item.operating||!item.availableSlots?.length));
+  const parseClock=value=>{
+    const match=String(value||'').match(/^(\d{1,2}):(\d{2})$/);
+    return match?Number(match[1])*60+Number(match[2]):NaN;
   };
-
-  const changeMonth=(offset)=>{
-    const nextMonth=new Date(Date.UTC(
-      viewMonth.getUTCFullYear(),
-      viewMonth.getUTCMonth()+offset,
-      1,
-      12
-    ));
-
-    setViewMonth(nextMonth);
-    setSelectedDate(nextMonth);
+  const preferredValid=Boolean(preferredStart&&preferredEnd&&parseClock(preferredEnd)>parseClock(preferredStart));
+  const preferredPartial=Boolean(preferredStart||preferredEnd)&&!preferredValid;
+  const suggestions=availableFacilities.map(room=>{
+    const slots=room.availableSlots||[];
+    const matchingSlots=preferredValid?slots.filter(slot=>slot.start<=parseClock(preferredStart)&&slot.end>=parseClock(preferredEnd)):slots;
+    return {...room,matchingSlots,slotCount:slots.length,longestSlot:Math.max(0,...slots.map(slot=>slot.duration))};
+  }).sort((a,b)=>{
+    if(preferredValid&&a.matchingSlots.length!==b.matchingSlots.length)return b.matchingSlots.length-a.matchingSlots.length;
+    if(a.slotCount!==b.slotCount)return b.slotCount-a.slotCount;
+    return b.longestSlot-a.longestSlot||String(a.name).localeCompare(String(b.name));
+  });
+  const calendarCells=Array.from({length:totalCalendarCells},(_,index)=>{
+    const date=new Date(Date.UTC(gridStart.getUTCFullYear(),gridStart.getUTCMonth(),gridStart.getUTCDate()+index,12));
+    const iso=toISO(date);
+    const inMonth=date.getUTCMonth()===viewMonth.getUTCMonth();
+    const dayData=availabilityData[iso];
+    return {date,iso,day:date.getUTCDate(),inMonth,isToday:iso===todayISO,isSelected:iso===selectedISO,status:dayData?.dayStatus||'LOADING'};
+  });
+  const counts=selectedDay?.counts||{available:0,partial:0,full:0,applicable:0};
+  const selectDate=date=>setSelectedDate(date);
+  const changeMonth=offset=>{
+    const next=new Date(Date.UTC(viewMonth.getUTCFullYear(),viewMonth.getUTCMonth()+offset,1,12));
+    setViewMonth(next);
+    setSelectedDate(next);
   };
+  const displayDate=selectedDate.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric',timeZone:'UTC'});
+  const formatTime=minutes=>{
+    const h=Math.floor(minutes/60),m=minutes%60,ampm=h>=12?'PM':'AM',hour=h%12||12;
+    return `${String(hour).padStart(2,'0')}:${String(m).padStart(2,'0')} ${ampm}`;
+  };
+  const statusText=status=>status==='AVAILABLE'?'Available':status==='PARTIALLY_AVAILABLE'?'Partially available':status==='FULLY_BOOKED'?'Fully booked':'Unavailable';
+  const statusClass=status=>status==='AVAILABLE'?'available':status==='PARTIALLY_AVAILABLE'?'limited':status==='FULLY_BOOKED'?'unavailable':'unavailable';
+  const clearPreferred=()=>{setPreferredStart('');setPreferredEnd('');};
 
-  return (
-    <div className="page">
-
-      <div className="page-heading" data-guide-target="calendar-heading">
-
-        <div>
-          <span className="eyebrow">
-            AVAILABILITY
-          </span>
-
-          <h2>
-            Room calendar
-          </h2>
-
-          <p>
-            Select a date to see facilities and rooms with availability.
-          </p>
-        </div>
-
-        <div className="calendar-availability-legend">
-          <span>Availability</span>
-          <span><i className="availability-dot available"/>Available</span>
-          <span><i className="availability-dot limited"/>Limited</span>
-          <span><i className="availability-dot unavailable"/>Not available</span>
-        </div>
-
-      </div>
-
-      {focusInstructor && (
-        <section className="calendar-instructor-search-match" aria-live="polite">
-          <div>
-            <span className="eyebrow">TIMETABLE MATCH</span>
-            <strong>{focusInstructor.title}</strong>
-            <p>{focusInstructor.description}</p>
-          </div>
-          <button type="button" className="text-btn" onClick={onClearInstructorSearch}>Clear <X/></button>
-        </section>
-      )}
-
-      <section className="monthly-calendar-card" data-guide-target="calendar-month">
-
-        <div className="monthly-calendar-header">
-          <button
-            className="calendar-month-button"
-            onClick={()=>changeMonth(-1)}
-            aria-label="Previous month"
-            title="Previous month"
-          >
-            <ChevronLeft/>
-          </button>
-
-          <div className="monthly-calendar-title">
-            <span className="eyebrow">MONTH</span>
-            <h3>{monthLabel}</h3>
-          </div>
-
-          <div className="monthly-calendar-actions">
-            <button
-              className="today-btn"
-              onClick={()=>{
-                setViewMonth(new Date(Date.UTC(todayYear,todayMonth-1,1,12)));
-                setSelectedDate(today);
-              }}
-            >
-              Today
-            </button>
-
-            <button
-              className="calendar-month-button"
-              onClick={()=>changeMonth(1)}
-              aria-label="Next month"
-              title="Next month"
-            >
-              <ChevronRight/>
-            </button>
-          </div>
-        </div>
-
-        <div className="monthly-calendar-weekdays">
-          {['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map(dayName=>(
-            <div key={dayName}>{dayName}</div>
-          ))}
-        </div>
-
-        <div className="monthly-calendar-grid">
-          {calendarCells.map((cell,index)=>
-            cell ? (
-              <button
-                key={cell.iso}
-                className={`monthly-calendar-day ${cell.isToday?'is-today':''} ${cell.isSelected?'is-selected':''}`}
-                onClick={()=>selectDate(cell.date)}
-              >
-                <span className="monthly-calendar-day-number">
-                  {cell.day}
-                </span>
-                {cell.isToday && <span className="monthly-calendar-today-label">Today</span>}
-                {cell.availability && (
-                  <span
-                    className={`monthly-calendar-availability ${cell.availability}`}
-                    title={
-                      cell.availability==='available'
-                        ? 'Rooms available'
-                        : cell.availability==='limited'
-                          ? 'Some rooms have schedules or reservations'
-                          : 'Rooms unavailable'
-                    }
-                  >
-                    <i className={`availability-dot ${cell.availability}`} />
-                    <span>{cell.availability==='available'?'Available':cell.availability==='limited'?'Limited':'Unavailable'}</span>
-                  </span>
-                )}
-              </button>
-            ) : (
-              <div
-                className="monthly-calendar-day empty"
-                key={`empty-${index}`}
-              />
-            )
-          )}
-        </div>
-
-      </section>
-
-      <div className="selected-date-banner">
-        <div>
-          <span className="eyebrow">SELECTED DATE</span>
-          <strong>{selectedDate.toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})}</strong>
-        </div>
-        <div className="selected-date-stats">
-          <span><b>{availabilityCounts.available}</b> available</span>
-          <span><b>{availabilityCounts.limited}</b> limited</span>
-          <span><b>{groupedFacilityRooms.length}</b> facilities</span>
-        </div>
-      </div>
-
-      <div className="calendar-summary">
-        <div>
-          <CalendarDays/>
-          <b>{monthLabel}</b>
-          <span>{daysInMonth} days · click any date to check availability</span>
-        </div>
-
-        <div>
-          <DoorOpen/>
-          <b>{availabilityCounts.available}</b>
-          <span>rooms fully available</span>
-        </div>
-
-        <div>
-          <ClipboardList/>
-          <b>{availabilityCounts.limited}</b>
-          <span>rooms with schedules or reservations</span>
-        </div>
-      </div>
-
-      <div className="calendar-facilities-heading">
-        <div>
-          <span className="eyebrow">AVAILABLE FACILITIES</span>
-          <h3>Buildings and room availability on {selectedDate.toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})}</h3>
-        </div>
-      </div>
-
-      <div className="calendar-facility-groups">
-        {groupedFacilityRooms.map(([buildingName,buildingRooms])=>{
-          const isExpanded=expandedBuilding===buildingName;
-          const buildingCounts=buildingRooms.reduce(
-            (totals,{availability})=>{
-              totals[availability.key]+=1;
-              return totals;
-            },
-            {available:0,limited:0,unavailable:0}
-          );
-
-          return (
-            <section
-              className={`calendar-facility-section ${isExpanded?'is-expanded':''}`}
-              key={buildingName}
-            >
-              <button
-                type="button"
-                className="calendar-facility-header"
-                onClick={()=>setExpandedBuilding(current=>current===buildingName?null:buildingName)}
-                aria-expanded={isExpanded}
-              >
-                <div className="calendar-facility-header-main">
-                  <span className="calendar-facility-chevron">
-                    <ChevronDown/>
-                  </span>
-                  <div>
-                    <span className="eyebrow">BUILDING</span>
-                    <h3>{buildingName}</h3>
-                  </div>
-                </div>
-
-                <div className="calendar-facility-header-meta">
-                  <span className="calendar-building-count">
-                    {buildingRooms.length} {buildingRooms.length===1?'room':'rooms'}
-                  </span>
-                  <span className="calendar-building-statuses">
-                    {buildingCounts.available>0 && <span><i className="availability-dot available"/>{buildingCounts.available}</span>}
-                    {buildingCounts.limited>0 && <span><i className="availability-dot limited"/>{buildingCounts.limited}</span>}
-                    {buildingCounts.unavailable>0 && <span><i className="availability-dot unavailable"/>{buildingCounts.unavailable}</span>}
-                  </span>
-                </div>
-              </button>
-
-              <div className="calendar-facility-expand">
-                <div className="calendar-room-availability-list">
-                  {buildingRooms.map(({room,availability})=>(
-                    <article
-                      className={`calendar-room-availability ${availability.className}`}
-                      key={room.id}
-                    >
-                      <RoomImage room={room} className="calendar-room-photo"/>
-
-                      <div className="calendar-room-availability-info">
-                        <b>{room._displayName}</b>
-                        <span>
-                          {roomCapacityLabel(room)}
-                          {room.type?` · ${room.type}`:''}
-                        </span>
-                      </div>
-
-                      <div className="calendar-room-availability-status">
-                        <i className={`availability-dot ${availability.key}`}/>
-                        <span>{availability.label}</span>
-                      </div>
-
-                      <button
-                        className="text-btn"
-                        onClick={()=>onBook(room,selectedISO)}
-                      >
-                        Request room
-                        <ChevronRight/>
-                      </button>
-                    </article>
-                  ))}
-                </div>
-              </div>
-            </section>
-          );
-        })}
-      </div>
-
-      {!groupedFacilityRooms.length && (
-        <Empty
-          icon={CalendarDays}
-          text="No facilities have an available room for the selected date."
-        />
-      )}
-
+  return <div className="page">
+    <div className="page-heading" data-guide-target="calendar-heading">
+      <div><span className="eyebrow">LIVE FACILITY AVAILABILITY</span><h2>Room calendar</h2><p>Select a date to view real available rooms and time slots from the facility schedules and reservation records.</p></div>
+      <div className="calendar-availability-legend"><span>Availability</span><span><i className="availability-dot available"/>Available</span><span><i className="availability-dot limited"/>Partially booked</span><span><i className="availability-dot unavailable"/>Fully booked</span><span><i className="availability-dot"/>No schedule</span></div>
     </div>
-  );
+    {focusInstructor&&<section className="calendar-instructor-search-match"><div><span className="eyebrow">TIMETABLE MATCH</span><strong>{focusInstructor.title}</strong><p>{focusInstructor.description}</p></div><button type="button" className="text-btn" onClick={onClearInstructorSearch}>Clear <X/></button></section>}
+    <section className="monthly-calendar-card" data-guide-target="calendar-month">
+      <div className="monthly-calendar-header">
+        <button className="calendar-month-button" onClick={()=>changeMonth(-1)} aria-label="Previous month" title="Previous month"><ChevronLeft/></button>
+        <div className="monthly-calendar-title"><span className="eyebrow">MONTH</span><h3>{monthLabel}</h3></div>
+        <div className="monthly-calendar-actions"><button className="today-btn" onClick={()=>{setViewMonth(new Date(Date.UTC(todayYear,todayMonth-1,1,12)));setSelectedDate(today);}}>Today</button><button className="calendar-month-button" onClick={()=>changeMonth(1)} aria-label="Next month" title="Next month"><ChevronRight/></button></div>
+      </div>
+      <div className="monthly-calendar-weekdays">{['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map(day=><div key={day} aria-label={day}><span className="weekday-full" aria-hidden="true">{day}</span><span className="weekday-short" aria-hidden="true">{day.slice(0,3)}</span></div>)}</div>
+      <div className="monthly-calendar-grid">
+        {calendarCells.map(cell=><button key={cell.iso} type="button" className={`monthly-calendar-day ${!cell.inMonth?'outside-month':''} ${cell.isToday?'is-today':''} ${cell.isSelected?'is-selected':''}`} onClick={()=>selectDate(cell.date)} aria-pressed={cell.isSelected}>
+          <span className="monthly-calendar-day-number">{cell.day}</span>{cell.isToday&&<span className="monthly-calendar-today-label">Today</span>}
+          {cell.inMonth&&<span className={`monthly-calendar-availability ${cell.status==='AVAILABLE'?'available':cell.status==='PARTIAL'?'limited':cell.status==='FULLY_BOOKED'?'unavailable':'no-schedule'}`} title={cell.status==='AVAILABLE'?'Available time slots exist':cell.status==='PARTIAL'?'Some facilities are partially booked':cell.status==='FULLY_BOOKED'?'All applicable facilities are fully booked':cell.status==='UNAVAILABLE'?'No operating schedule or outside booking period':'Loading availability'}><i className={`availability-dot ${cell.status==='AVAILABLE'?'available':cell.status==='PARTIAL'?'limited':cell.status==='FULLY_BOOKED'?'unavailable':''}`}/><span>{cell.status==='AVAILABLE'?'Available':cell.status==='PARTIAL'?'Partial':cell.status==='FULLY_BOOKED'?'Full':cell.status==='UNAVAILABLE'?'No schedule':'Loading'}</span></span>}
+        </button>)}
+      </div>
+      {availabilityLoading&&<div className="calendar-live-status"><RefreshCw className="spin" size={14}/> Checking current facility availability…</div>}
+      {availabilityError&&<div className="calendar-error" role="alert"><AlertTriangle size={17}/><span>{availabilityError} The calendar is not showing assumed availability. Try again in a moment.</span><button type="button" className="text-btn" onClick={()=>setAvailabilityRetry(value=>value+1)}>Retry</button></div>}
+    </section>
+    <div className="selected-date-banner"><div><span className="eyebrow">SELECTED DATE</span><strong>{displayDate}</strong></div><div className="selected-date-stats"><span><b>{counts.available}</b> available</span><span><b>{counts.partial}</b> partial</span><span><b>{counts.full}</b> full</span></div></div>
+    <section className="calendar-preferred-filter">
+      <div><span className="eyebrow">OPTIONAL TIME PREFERENCE</span><h3>Find a room for a specific time</h3><p>Rooms that can accommodate the entire requested period appear first. Other available rooms remain visible.</p></div>
+      <div className="calendar-preferred-controls"><label>Preferred start<input type="time" value={preferredStart} onChange={event=>setPreferredStart(event.target.value)}/></label><label>Preferred end<input type="time" value={preferredEnd} onChange={event=>setPreferredEnd(event.target.value)}/></label>{(preferredStart||preferredEnd)&&<button type="button" className="text-btn" onClick={clearPreferred}><X size={15}/> Clear filter</button>}</div>
+      {preferredPartial&&<div className="calendar-filter-hint" role="status">Enter both a preferred start and end time, with the end later than the start.</div>}
+    </section>
+    <div className="calendar-facilities-heading"><div><span className="eyebrow">ROOM SUGGESTIONS</span><h3>Available Rooms for {selectedDate.toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})}</h3><p>Choose an available time slot to continue in the existing reservation form.</p></div><span className="calendar-result-count">{suggestions.length} available {suggestions.length===1?'facility':'facilities'}</span></div>
+    {!availabilityLoading&&!availabilityError&&selectedDay&&suggestions.length>0&&<div className="calendar-suggestion-grid">
+      {suggestions.map((room,index)=>{
+        const roomForCard=roomDisplayData(room);
+        const matched=preferredValid&&room.matchingSlots.length>0;
+        return <article className="calendar-suggestion-card" key={room.id}>
+          <div className="calendar-suggestion-image"><RoomImage room={roomForCard} className="calendar-suggestion-photo"/><span className={`calendar-suggestion-status ${statusClass(room.availabilityStatus)}`}>{statusText(room.availabilityStatus)}</span>{preferredValid&&matched&&<span className="calendar-preferred-match"><CheckCircle2 size={13}/> Matches preferred time</span>}</div>
+          <div className="calendar-suggestion-content"><div className="calendar-suggestion-title"><div><span className="eyebrow">{room.building||'Campus facility'}</span><h4>{room.name}</h4></div><span className="calendar-suggestion-rank">#{index+1}</span></div>
+            <p className="calendar-suggestion-meta">{[room.buildingCode,room.floor,room.type,room.capacity!=null?`${room.capacity} capacity`:null].filter(Boolean).join(' · ')||'Facility details'}</p>
+            <div className="calendar-slot-heading"><b>Available time slots</b><span>{room.availableSlots.length} {room.availableSlots.length===1?'slot':'slots'}</span></div>
+            <div className="calendar-slot-list">{room.availableSlots.map((slot,slotIndex)=>{
+              const isMatch=preferredValid&&slot.start<=parseClock(preferredStart)&&slot.end>=parseClock(preferredEnd);
+              const label=slot.label||`${formatTime(slot.start)} – ${formatTime(slot.end)}`;
+              return <button key={`${slot.start}-${slot.end}-${slotIndex}`} type="button" className={`calendar-slot-button ${isMatch?'is-match':''}`} onClick={()=>onBook(room,selectedISO,label)}><span><Clock3 size={14}/>{label}</span><small>{Math.floor(slot.duration/60)}h{slot.duration%60?` ${slot.duration%60}m`:''}</small><ChevronRight size={15}/></button>;
+            })}</div>
+            {preferredValid&&!matched&&<p className="calendar-no-match-note">No single available interval covers the preferred time. Other available times are listed above.</p>}
+          </div>
+        </article>;
+      })}
+    </div>}
+    {!availabilityLoading&&!availabilityError&&selectedDay&&suggestions.length===0&&<div className="calendar-no-suggestions"><CalendarDays/><b>No available rooms for this date</b><span>{counts.applicable===0?'No active facility has an operating schedule for this date.':'All applicable facilities are fully booked or unavailable.'} Select another date to explore other time slots.</span></div>}
+    {availabilityError&&!suggestions.length&&<div className="calendar-no-suggestions"><AlertTriangle/><b>Availability could not be confirmed</b><span>Room suggestions are hidden until the server can verify the latest schedules and reservations.</span></div>}
+    {unavailableFacilities.length>0&&selectedDay&&<section className="calendar-unavailable-section"><button type="button" className="calendar-unavailable-toggle" onClick={()=>setShowUnavailable(value=>!value)} aria-expanded={showUnavailable}><span><b>Fully booked or unavailable facilities</b><small>{unavailableFacilities.length} facilities</small></span><ChevronDown size={18}/></button>{showUnavailable&&<div className="calendar-unavailable-list">{unavailableFacilities.map(room=><div key={room.id}><span>{room.name}</span><small>{room.building} · {room.availabilityStatus==='FULLY_BOOKED'?'Fully booked':room.scheduleConfigured===false?'Schedule not configured':statusText(room.availabilityStatus)}</small></div>)}</div>}</section>}
+    <p className="calendar-refresh-note"><RefreshCw size={13}/> Availability refreshes automatically and is checked again by the server when you submit a reservation.</p>
+  </div>;
 }
 
 /* ============================================================
@@ -3293,6 +3183,7 @@ function Reservations({
             user={user}
             onEdit={onEdit}
             onDelete={onDelete}
+            readOnly={isSuperAdmin(user.role)}
           />
         </div>
       );
@@ -3440,8 +3331,8 @@ function Reservations({
       <div className="page-heading" data-guide-target="reservations-heading">
         <div>
           <span className="eyebrow">TRACKER</span>
-          <h2>All reservations</h2>
-          <p>Track status, details, and request history.</p>
+          <h2>{isSuperAdmin(user.role) ? 'Reservation oversight' : 'All reservations'}</h2>
+          <p>{isSuperAdmin(user.role) ? 'Read-only reservation records for overall system oversight.' : 'Track reservation status, details, and request history.'}</p>
         </div>
         <button className="outline-btn" onClick={onRefresh}>
           <RefreshCw/>
@@ -3494,7 +3385,8 @@ function ReservationDetail({
   r,
   user,
   onEdit,
-  onDelete
+  onDelete,
+  readOnly=false
 }){
 
   return (
@@ -3608,7 +3500,7 @@ function ReservationDetail({
       </div>
 
 
-      {(r.status!=='CANCELLED' && r.status!=='REJECTED') && (hasAdminAccess(user.role)||r.status==='PENDING'||(Number(r.userId)===Number(user.id)&&r.status==='APPROVED')) && (
+      {!readOnly && (r.status!=='CANCELLED' && r.status!=='REJECTED') && (hasAdminAccess(user.role)||r.status==='PENDING'||(Number(r.userId)===Number(user.id)&&r.status==='APPROVED')) && (
         <div className="modal-actions">
 
           <button
@@ -3639,15 +3531,7 @@ function ReservationDetail({
    REQUESTS
    ============================================================ */
 
-function Requests({
-  reservations,
-  user,
-  onDecision,
-  onEdit,
-  onOverride,
-  onHistory,
-  focusId=null
-}){
+function Requests({ reservations, user, onDecision, onEdit, focusId=null }){
 
   const [filter,setFilter]=useState('PENDING');
   const [duplicateApproval,setDuplicateApproval]=useState(null);
@@ -3669,8 +3553,9 @@ function Requests({
     requestAnimationFrame(()=>document.getElementById(`orgroom-request-${target.dbId}`)?.scrollIntoView({behavior:'smooth',block:'center'}));
   },[focusId,reservations]);
 
-  const list=reservations.filter(
-    r=>filter==='ALL'||r.status===filter
+  const list=reservations.filter(r =>
+    String(r.userRole || 'TEACHER').toUpperCase() === 'TEACHER' &&
+    (filter === 'ALL' || r.status === filter)
   );
 
 
@@ -3686,11 +3571,11 @@ function Requests({
           </span>
 
           <h2>
-            Reservation requests
+            Teacher reservation requests
           </h2>
 
           <p>
-            Review, approve, or reject campus room requests.
+            Review and decide Teacher reservation requests. Admin and Super Admin reservation records are not part of this approval queue.
           </p>
 
         </div>
@@ -3710,9 +3595,7 @@ function Requests({
 
             <span>
               {
-                reservations.filter(
-                  r=>x==='ALL'||r.status===x
-                ).length
+                reservations.filter(r => String(r.userRole || 'TEACHER').toUpperCase() === 'TEACHER' && (x === 'ALL' || r.status === x)).length
               }
             </span>
 
@@ -3727,9 +3610,8 @@ function Requests({
         {list.map(r=>{
           const isOwnRequest=Number(r.userId)===Number(user?.id) || (!r.userId && String(r.userEmail||'').toLowerCase()===String(user?.email||'').toLowerCase());
           const requesterRole=String(r.userRole||'teacher').toUpperCase();
-          const superAdmin=isSuperAdmin(user?.role);
-          const canReview=!isOwnRequest && (superAdmin ? requesterRole!=='SUPER_ADMIN' : requesterRole==='TEACHER');
-          const canEdit=superAdmin || requesterRole==='TEACHER' || isOwnRequest;
+          const canReview=String(user?.role||'').toUpperCase()==='ADMIN' && !isOwnRequest && requesterRole==='TEACHER';
+          const canEdit=requesterRole==='TEACHER' || isOwnRequest;
           const requesterOtherActiveReservations=reservations
             .filter(other => Number(other.dbId)!==Number(r.dbId)
               && ((r.userId != null && Number(other.userId)===Number(r.userId))
@@ -3820,14 +3702,9 @@ function Requests({
 
             <div className="request-actions" data-guide-target="request-review-actions">
               {r.status==='PENDING' && isOwnRequest && <span className="request-self-note">You submitted this request</span>}
-              {r.status==='PENDING' && !canReview && !isOwnRequest && requesterRole==='ADMIN' && !superAdmin && <span className="request-self-note">Awaiting Super Admin review</span>}
               {r.status==='PENDING' && canReview && <>
                 <button className="approve-btn" onClick={()=>r.duplicateConflictFlag ? setDuplicateApproval(r) : onDecision(r,'APPROVED')}><Check/>Approve</button>
                 <button className="reject-btn" onClick={()=>onDecision(r,'REJECTED')}><X/>Reject</button>
-              </>}
-              {superAdmin && <>
-                <button className="outline-btn sa-request-action" onClick={()=>onHistory(r)} title="View complete decision history">History</button>
-                <button className="outline-btn sa-request-action" onClick={()=>onOverride(r)} title="Override this reservation decision">Override</button>
               </>}
               {canEdit && <button className="icon-btn" onClick={()=>onEdit(r)} title="Review or edit request details"><Pencil/></button>}
             </div>
@@ -4047,10 +3924,7 @@ function Profile({
               <CheckCircle2/>
               <span>Approval controls</span>
               <b>
-                {hasAdminAccess(user.role)
-                  ? 'Enabled'
-                  : 'Restricted'
-                }
+                {isSuperAdmin(user.role) ? 'Oversight only' : String(user.role||'').toUpperCase()==='ADMIN' ? 'Teacher requests only' : 'Restricted'}
               </b>
             </div>
 
@@ -4579,7 +4453,7 @@ function UserManagement({initialSearch='',currentUser}){
 
   return (
     <div className="page user-management-page">
-      <div className="page-head" data-guide-target="user-management-heading"><div><span className="eyebrow">{actorIsSuperAdmin?'SUPER ADMIN':'ADMIN'} ONLY</span><h2>User Management</h2><p>{actorIsSuperAdmin?'Create and manage Teacher and Admin accounts. Super Admin accounts are protected from routine account changes.':'Create and manage Teacher accounts only.'}</p></div></div>
+      <div className="page-head" data-guide-target="user-management-heading"><div><span className="eyebrow">SUPER ADMIN ONLY</span><h2>User Management</h2><p>Create and manage Teacher and regular Admin accounts. Super Admin accounts remain protected from routine account changes.</p></div></div>
       <section className="account-capacity-panel" aria-live="polite">
         <div className="account-capacity-copy">
           <strong>{capacity?`${capacity.currentCount} / ${capacity.maxAccounts} Accounts Used`:'Loading account capacity…'}</strong>
@@ -4761,7 +4635,7 @@ export default function App(){
   },[]);
 
   const [booking,setBooking]=useState(null);
-  const openBooking=(room,date=null)=>setBooking({room,initialDate:date||localTodayISO()});
+  const openBooking=(room,date=null,timeSlot=null)=>setBooking({room,initialDate:date||localTodayISO(),initialTimeSlot:timeSlot||''});
   const [editing,setEditing]=useState(null);
   const [notifications,setNotifications]=useState([]);
   const [unreadNotifications,setUnreadNotifications]=useState(0);
@@ -4774,6 +4648,7 @@ export default function App(){
   const [searchFocusRoomId,setSearchFocusRoomId]=useState(null);
   const [searchFocusRoomKey,setSearchFocusRoomKey]=useState(0);
   const [userSearchQuery,setUserSearchQuery]=useState('');
+  const [personFinderSearchQuery,setPersonFinderSearchQuery]=useState('');
   const [reservationsSearchQuery,setReservationsSearchQuery]=useState('');
   const [calendarInstructorFocus,setCalendarInstructorFocus]=useState(null);
   const [onboardingTour,setOnboardingTour]=useState(null);
@@ -4787,9 +4662,11 @@ export default function App(){
   useEffect(()=>{
     if(!user) return;
 
-    const allowedTabs=hasAdminAccess(user.role)
-      ? new Set(['home','calendar','rooms','reservations','requests','room-usage','user-management','profile','search-results', ...(isSuperAdmin(user.role) ? ['system-oversight'] : [])])
-      : new Set(['home','calendar','rooms','reservations','profile','search-results']);
+    const allowedTabs=isSuperAdmin(user.role)
+      ? new Set(['home','calendar','rooms','reservations','user-management','profile','search-results','person-finder','facility-management','schedule-maker','system-settings','audit-log'])
+      : String(user.role||'').toUpperCase()==='ADMIN'
+        ? new Set(['home','calendar','rooms','reservations','requests','room-usage','profile','search-results','person-finder'])
+        : new Set(['home','calendar','rooms','reservations','profile','search-results','person-finder']);
 
     const normalizeTab=value=>allowedTabs.has(value) ? value : 'home';
 
@@ -4859,7 +4736,7 @@ export default function App(){
         const raw=reservation.replace(/^OR-/i,'');
         if(raw){
           setFocusReservationId(raw);
-          if(hasAdminAccess(user.role) && targetTab==='requests') setTab('requests');
+          if(String(user.role||'').toUpperCase()==='ADMIN' && targetTab==='requests') setTab('requests');
           else setTab('reservations');
           window.history.replaceState({},document.title,window.location.pathname);
         }
@@ -4998,9 +4875,9 @@ export default function App(){
     }catch{return false;}
   };
 
-  const load=async()=>{
+  const load=async({silent=false}={})=>{
 
-    setLoading(true);
+    if(!silent) setLoading(true);
 
     try{
 
@@ -5028,7 +4905,7 @@ export default function App(){
 
     }finally{
 
-      setLoading(false);
+      if(!silent) setLoading(false);
 
     }
   };
@@ -5043,13 +4920,36 @@ export default function App(){
     let cancelled=false;
     let dataTimer=null;
     let notificationTimer=null;
+    let eventAbort=null;
+    const processedEventIds=new Set();
+    const onVisibilityChange=()=>{if(document.visibilityState==='visible'){load({silent:true});loadNotifications();}};
+    document.addEventListener('visibilitychange',onVisibilityChange);
+    const connectEvents = async () => {
+      while (!cancelled) {
+        try {
+          let token=''; try { token=localStorage.getItem('orgroom-session')||''; } catch {}
+          eventAbort = new AbortController();
+          const response = await fetch(`${API}/api/events`, { headers: token ? { Authorization:`Bearer ${token}` } : {}, cache:'no-store', signal:eventAbort.signal });
+          if (!response.ok || !response.body) throw new Error('Live update stream unavailable.');
+          const reader=response.body.getReader(); const decoder=new TextDecoder(); let buffer='';
+          while (!cancelled) {
+            const {value,done}=await reader.read(); if(done) break;
+            buffer += decoder.decode(value,{stream:true});
+            const frames=buffer.split('\n\n'); buffer=frames.pop()||'';
+            for (const frame of frames) if (frame.includes('event: system-change')) { const eventId=(frame.match(/^id:\s*(.+)$/m)||[])[1]?.trim(); if(eventId && processedEventIds.has(eventId)) continue; if(eventId){processedEventIds.add(eventId);if(processedEventIds.size>200)processedEventIds.clear();} load({silent:true}); loadNotifications(); }
+          }
+        } catch (error) { if (cancelled || error?.name==='AbortError') break; }
+        if (!cancelled) await new Promise(resolve=>window.setTimeout(resolve,2500));
+      }
+    };
     const initialize=async()=>{
+      connectEvents();
       setStartupStatus('loading');
       const [dataLoaded]=await Promise.all([load(),loadNotifications()]);
       if(cancelled) return;
       setStartupStatus(dataLoaded?'ready':'error');
       if(dataLoaded){
-        dataTimer=setInterval(load,10000);
+        dataTimer=setInterval(()=>load({silent:true}),10000);
         notificationTimer=setInterval(loadNotifications,15000);
       }
     };
@@ -5058,6 +4958,8 @@ export default function App(){
       cancelled=true;
       if(dataTimer)clearInterval(dataTimer);
       if(notificationTimer)clearInterval(notificationTimer);
+      if(eventAbort)eventAbort.abort();
+      document.removeEventListener('visibilitychange',onVisibilityChange);
     };
   },[user,authChecked,startupAttempt]);
 
@@ -5202,7 +5104,7 @@ export default function App(){
         setChatOpen(true);
       }
       if(notification.reservationId){
-        if(hasAdminAccess(user.role)){
+        if(String(user.role||'').toUpperCase()==='ADMIN'){
           setFocusReservationId(notification.reservationId);
           setTab('requests');
         }else{
@@ -5229,9 +5131,12 @@ export default function App(){
       }else if(item.personKind==='requester' && hasAdminAccess(user.role)){
         setReservationsSearchQuery(item.title||'');
         setTab('reservations');
-      }else if(hasAdminAccess(user.role)){
+      }else if(isSuperAdmin(user.role)){
         setUserSearchQuery(item.title||'');
         setTab('user-management');
+      }else if(String(user.role||'').toUpperCase()==='ADMIN'){
+        setPersonFinderSearchQuery(item.title||'');
+        setTab('person-finder');
       }else{
         setTab('profile');
       }
@@ -5301,10 +5206,11 @@ export default function App(){
 
 
   const titles={
-    home:[
-      hasAdminAccess(user.role) ? 'Admin dashboard' : 'Overview',
-      hasAdminAccess(user.role) ? 'Campus operations and reservation control.' : 'A clear view of your campus activity.'
-    ],
+    home:isSuperAdmin(user.role)
+      ? ['System and Facility Management','System oversight, facility configuration, and weekly schedule control.']
+      : String(user.role||'').toUpperCase()==='ADMIN'
+        ? ['Reservation Approval and Monitoring','Teacher reservation requests, room usage, and daily reservation operations.']
+        : ['Overview','A clear view of your campus activity.'],
 
     calendar:[
       'Room calendar',
@@ -5317,14 +5223,15 @@ export default function App(){
     ],
 
 
-    reservations:[
-      hasAdminAccess(user.role) ? 'Reservations' : 'My reservations',
-      hasAdminAccess(user.role) ? 'Track and manage campus reservation records.' : 'Track your submitted requests, approvals, and reservation history.'
-    ],
+    reservations:isSuperAdmin(user.role)
+      ? ['Reservation oversight','Read-only reservation records for overall system monitoring.']
+      : String(user.role||'').toUpperCase()==='ADMIN'
+        ? ['Reservations','Monitor reservation activity and status across campus.']
+        : ['My reservations','Track your submitted requests, approvals, and reservation history.'],
 
     requests:[
-      'Requests',
-      'Review and manage campus reservations.'
+      'Teacher reservation requests',
+      'Approve or reject Teacher requests and monitor their status.'
     ],
 
     'room-usage':[
@@ -5337,14 +5244,19 @@ export default function App(){
       'Create and review Teacher and Admin accounts.'
     ],
 
-    'system-oversight':[
-      'System oversight',
-      'Global configuration, facility authority, reports, and audit history.'
-    ],
+    'facility-management':['Facility management','Manage official facilities, room details, and availability configuration.'],
+    'schedule-maker':['Schedule Maker','Create and manage weekly room schedules for campus facilities.'],
+    'system-settings':['System settings','Manage global account capacity and reservation operating hours.'],
+    'audit-log':['Audit logs','Review system changes and administrative activity.'],
 
     profile:[
       'Profile',
       'Account details and access settings.'
+    ],
+
+    'person-finder':[
+      'Person Finder',
+      'Search registered personnel and view earlier, current, and upcoming scheduled room locations.'
     ],
 
     'search-results':[
@@ -5358,18 +5270,11 @@ export default function App(){
 
 
   if(tab==='home')
-    content=hasAdminAccess(user.role)
-      ? (
-        <AdminDashboard
-          rooms={rooms}
-          reservations={reservations}
-          weekly={weekly}
-          setTab={setTab}
-          onRefresh={load}
-          loading={loading}
-        />
-      )
-      : (
+    content=isSuperAdmin(user.role)
+      ? <SuperAdminDashboard rooms={rooms} reservations={reservations} weekly={weekly} setTab={setTab} onRefresh={load} loading={loading}/>
+      : String(user.role||'').toUpperCase()==='ADMIN'
+        ? <AdminDashboard rooms={rooms} reservations={reservations} weekly={weekly} setTab={setTab} onRefresh={load} loading={loading}/>
+        : (
         <Overview
           user={user}
           rooms={rooms}
@@ -5422,7 +5327,7 @@ export default function App(){
 
   if(
     tab==='requests' &&
-    hasAdminAccess(user.role)
+    String(user.role||'').toUpperCase()==='ADMIN'
   )
     content=(
       <Requests
@@ -5430,8 +5335,6 @@ export default function App(){
         user={user}
         onDecision={decision}
         onEdit={setEditing}
-        onOverride={overrideReservation}
-        onHistory={viewReservationHistory}
         focusId={focusReservationId}
       />
     );
@@ -5441,11 +5344,16 @@ export default function App(){
     content=(<RoomUsageCheck user={user} requestConfirmation={requestConfirmation}/>);
 
 
-  if(tab==='user-management' && hasAdminAccess(user.role))
+  if(tab==='user-management' && isSuperAdmin(user.role))
     content=(<UserManagement initialSearch={userSearchQuery} currentUser={user}/>);
 
-  if(tab==='system-oversight' && isSuperAdmin(user.role))
-    content=(<SuperAdminConsole api={api}/>);
+  if(isSuperAdmin(user.role) && ['facility-management','schedule-maker','system-settings','audit-log'].includes(tab)) {
+    const sectionByTab={'facility-management':'facilities','schedule-maker':'schedules','system-settings':'settings','audit-log':'audit'};
+    content=<SuperAdminConsole api={api} initialSection={sectionByTab[tab]}/>;
+  }
+
+  if(tab==='person-finder')
+    content=(<PersonFinder user={user} initialSearch={personFinderSearchQuery}/>);
 
   if(tab==='search-results')
     content=(<SearchResultsPage query={searchPageQuery} user={user} onSelect={handleGlobalSearchSelect}/>);
@@ -5466,7 +5374,18 @@ export default function App(){
     <>
       <div className={`app-shell ${theme==='dark' ? 'dark-mode' : ''} ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`}>
 
-      {hasAdminAccess(user.role) ? (
+      {isSuperAdmin(user.role) ? (
+        <SuperAdminSidebar
+          tab={tab}
+          setTab={setTab}
+          user={user}
+          onLogout={()=>requestConfirmation({title:'Log out of RÉROOM?',description:'Are you sure you want to log out of your account?',confirmLabel:'LOG OUT',severity:'normal',action:performLogout})}
+          mobileOpen={mobile}
+          setMobileOpen={setMobile}
+          sidebarCollapsed={sidebarCollapsed}
+          setSidebarCollapsed={setSidebarCollapsed}
+        />
+      ) : String(user.role||'').toUpperCase()==='ADMIN' ? (
         <AdminSidebar
           tab={tab}
           setTab={setTab}
@@ -5546,6 +5465,7 @@ export default function App(){
         <ReservationModal
           room={booking.room}
           initialDate={booking.initialDate}
+          initialTimeSlot={booking.initialTimeSlot}
           user={user}
           onClose={()=>setBooking(null)}
           requestConfirmation={requestConfirmation}

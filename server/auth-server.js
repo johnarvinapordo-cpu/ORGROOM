@@ -2,9 +2,14 @@ import 'dotenv/config';
 import express from 'express';
 import cors from 'cors';
 import crypto from 'crypto';
+import { EventEmitter } from 'events';
 import bcrypt from 'bcryptjs';
 import { dbQuery, dbTransaction, ensureDatabase, pool } from './db.js';
 import { MAX_ACCOUNT_CAPACITY, ACCOUNT_CAPACITY_LOCK_NAME } from './account-config.js';
+import { intervalsOverlap, sameRoomSameDate, validateAttendeeCapacity } from '../shared/reservation-rules.js';
+import { canCreateAccount, canManageAccount, canReviewReservation, isSystemAutoApprovedReservation } from '../shared/role-permissions.js';
+import { buildRoomAvailabilitySegments } from '../shared/availability-segments.js';
+import { canViewPersonFinderHistory, classifyApprovedPersonReservations, findApprovedPersonReservationsAt } from '../shared/person-finder.js';
 import {
   RESERVATION_WINDOW_START_MINUTES as DEFAULT_RESERVATION_START_MINUTES,
   RESERVATION_WINDOW_END_MINUTES as DEFAULT_RESERVATION_END_MINUTES,
@@ -15,6 +20,9 @@ import {
 
 
 const app = express();
+const systemEvents = new EventEmitter();
+systemEvents.setMaxListeners(0);
+function publishSystemEvent(type, data = {}) { systemEvents.emit('change', { id: crypto.randomUUID(), type, at: new Date().toISOString(), ...data }); }
 
 const ORGROOM_TIME_ZONE = 'Asia/Manila';
 // Maximum simultaneous pending requests per Teacher. Can be changed in Render
@@ -113,8 +121,8 @@ const isSuperAdminRole = role => normalizeRole(role) === 'SUPER_ADMIN';
 const strongPassword = password => typeof password === 'string' && password.length >= 8 && /[A-Za-z]/.test(password) && /\d/.test(password);
 const PAGE_GUIDE_KEYS_BY_ROLE = {
   TEACHER: ['dashboard', 'available-rooms', 'calendar', 'my-reservations', 'settings'],
-  ADMIN: ['dashboard', 'pending-requests', 'reservations', 'facilities', 'calendar', 'room-usage', 'user-management', 'settings'],
-  SUPER_ADMIN: ['dashboard', 'pending-requests', 'reservations', 'facilities', 'calendar', 'room-usage', 'user-management', 'system-oversight', 'settings']
+  ADMIN: ['dashboard', 'pending-requests', 'reservations', 'facilities', 'calendar', 'room-usage', 'settings'],
+  SUPER_ADMIN: ['dashboard', 'reservations', 'facilities', 'calendar', 'user-management', 'system-oversight', 'settings']
 };
 const allowedPageGuidesFor = role => PAGE_GUIDE_KEYS_BY_ROLE[normalizeRole(role)] || [];
 
@@ -187,6 +195,13 @@ async function writeAuditEvent({ actor = null, action, entityType, entityId = ''
       String(reason || '').slice(0,2000)
     ]
   );
+}
+
+function queryForConnection(connection) {
+  return async (sql, params = []) => {
+    const [rows] = await connection.query(sql, params);
+    return rows;
+  };
 }
 
 async function writeReservationDecisionHistory({ reservationId, fromStatus = null, toStatus, actionType, actor = null, actorRole = null, reason = '' }, query = dbQuery) {
@@ -336,6 +351,20 @@ async function requireSuperAdminAuth(req, res) {
   }
   return user;
 }
+
+// Authenticated Server-Sent Events: payloads contain only change categories and
+// entity identifiers, never private reservation or account details.
+app.get('/api/events', async (req, res) => {
+  const user = await requireAuth(req, res);
+  if (!user) return;
+  res.status(200).set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.flushHeaders?.();
+  res.write(`event: ready\ndata: ${JSON.stringify({ role: normalizeRole(user.role) })}\n\n`);
+  const listener = event => res.write(`id: ${event.id}\nevent: system-change\ndata: ${JSON.stringify({ id: event.id, type: event.type, at: event.at, facilityId: event.facilityId || null })}\n\n`);
+  systemEvents.on('change', listener);
+  const heartbeat = setInterval(() => res.write(': keep-alive\n\n'), 25000);
+  req.on('close', () => { clearInterval(heartbeat); systemEvents.off('change', listener); });
+});
 
 
 function userOwnsReservation(user,row){ return Number(user.id)===Number(row.user_id) || (row.user_id==null && normalizeEmail(user.email)===normalizeEmail(row.user_email)); }
@@ -551,6 +580,8 @@ function mapFacility(row) {
     description: row.description || '',
     imageUrl: row.image_url || row.imageUrl || '',
     status: row.status || 'AVAILABLE',
+    isArchived: Boolean(Number(row.is_archived || 0)),
+    archivedAt: toUtcIso(row.archived_at),
     scheduleConfigured: row.schedule_configured == null ? true : Boolean(Number(row.schedule_configured)),
     amenities: Array.isArray(row.amenities) ? row.amenities : (typeof row.amenities === 'string' ? JSON.parse(row.amenities || '[]') : [])
   };
@@ -621,6 +652,35 @@ function parseTime(value) {
 function timeSlotParts(slot) {
   const parts = String(slot || '').split(/\s*-\s*/);
   return [parseTime(parts[0]), parseTime(parts[1])];
+}
+
+async function assertRequesterReservationRules({ userId, userEmail, facility, date, timeSlot, excludeId = null, query = dbQuery }) {
+  const [requestedStart, requestedEnd] = timeSlotParts(timeSlot);
+  if (!Number.isFinite(requestedStart) || !Number.isFinite(requestedEnd) || requestedEnd <= requestedStart) {
+    throw Object.assign(new Error('Please enter a valid reservation time.'), { status:400 });
+  }
+  const rows = await query(
+    `SELECT id,facility_id,room_name,building,time_slot,status
+     FROM reservations
+     WHERE reservation_date=? AND status IN ('PENDING','APPROVED')
+       AND (user_id=? OR (user_id IS NULL AND LOWER(user_email)=LOWER(?)))
+       ${excludeId ? 'AND id<>?' : ''}
+     ORDER BY id DESC`,
+    excludeId ? [date, Number(userId), String(userEmail || ''), Number(excludeId)] : [date, Number(userId), String(userEmail || '')]
+  );
+  for (const row of rows) {
+    const duplicateSameRoomSameDay = sameRoomSameDate(
+      { facilityId:row.facility_id, roomName:row.room_name, building:row.building, date },
+      { facilityId:facility.id, roomName:facility.name, building:facility.building, date }
+    );
+    if (duplicateSameRoomSameDay) {
+      throw Object.assign(new Error('You already have an active request for this facility on the selected date. Only one active request per room per user per day is allowed.'), { status:409, code:'SAME_ROOM_DAILY_LIMIT' });
+    }
+    const [existingStart, existingEnd] = timeSlotParts(row.time_slot);
+    if (intervalsOverlap(existingStart, existingEnd, requestedStart, requestedEnd)) {
+      throw Object.assign(new Error(`This time overlaps your existing ${String(row.status).toLowerCase()} reservation in ${row.building} — ${row.room_name} (${row.time_slot}). Consecutive reservations are allowed, but overlapping personal reservations are not.`), { status:409, code:'PERSONAL_RESERVATION_CONFLICT' });
+    }
+  }
 }
 
 async function findRequesterReservationConflicts({
@@ -709,6 +769,9 @@ function validateReservationInput({
       { status: 400 }
     );
   }
+  if (Number(facility.is_archived || 0)) {
+    throw Object.assign(new Error('This facility is archived and cannot receive new reservation requests.'), { status: 409 });
+  }
 
   if (
     String(facility.name) !== String(roomName) ||
@@ -776,28 +839,13 @@ function validateReservationInput({
     );
   }
 
-  const attendeeCount = Number(attendees);
   const isClassroom = String(facility.type || '').trim().toLowerCase() === 'classroom';
-
-  if (!Number.isFinite(attendeeCount) || attendeeCount < 1) {
-    throw Object.assign(
-      new Error(isClassroom ? 'Enter a whole number of students from 1 to 55.' : 'Enter at least one attendee.'),
-      { status: 400 }
-    );
-  }
-
-  if (isClassroom) {
-    if (!Number.isInteger(attendeeCount) || attendeeCount > 55) {
-      throw Object.assign(
-        new Error('This classroom can accommodate a maximum of 55 students. Please reduce the number of students or select another suitable facility.'),
-        { status: 400 }
-      );
-    }
-  } else if (facility.capacity != null && Number(facility.capacity) > 0 && attendeeCount > Number(facility.capacity)) {
-    throw Object.assign(
-      new Error(`The selected facility capacity is ${facility.capacity}.`),
-      { status: 400 }
-    );
+  const capacityCheck = validateAttendeeCapacity({ attendees, capacity:facility.capacity, isClassroom });
+  if (!capacityCheck.valid) {
+    const message = isClassroom && Number(attendees) > 55
+      ? 'This classroom can accommodate a maximum of 55 students. Please reduce the number of students or select another suitable facility.'
+      : capacityCheck.message;
+    throw Object.assign(new Error(message), { status:400, code:'INVALID_ATTENDEE_CAPACITY' });
   }
 
   if (!String(purpose || '').trim()) {
@@ -837,7 +885,7 @@ async function assertNoConflict({
 
   // Preserve existing pending and approved reservation checks.
   const reservations = await query(
-    `SELECT id,user_id,user_email,time_slot
+    `SELECT id,user_id,user_email,time_slot,status
      FROM reservations
      WHERE reservation_date=?
        AND status IN ('PENDING','APPROVED')
@@ -861,8 +909,7 @@ async function assertNoConflict({
     if (
       Number.isFinite(a) &&
       Number.isFinite(b) &&
-      a < end &&
-      b > start
+      intervalsOverlap(a, b, start, end)
     ) {
       throw new Error(
         'That room and time already has a pending or approved reservation. Please choose another available time.'
@@ -1159,22 +1206,15 @@ app.post('/api/auth/forgot-password/reset',async(req,res)=>{try{const email=norm
 
 app.get('/api/users', async(req,res)=>{
   try{
-    const admin=await requireAdminAuth(req,res);
+    const admin=await requireSuperAdminAuth(req,res);
     if(!admin) return;
-    // Regular Admins must never receive Admin or Super Admin account records.
-    // The actor comes from the authenticated session, not a client-supplied role.
-    const rows=isSuperAdminRole(admin.role)
-      ? await dbQuery(`
-          SELECT id,name,email,role,organization,department,position,is_verified,is_active,created_at
-          FROM users
-          ORDER BY CASE WHEN UPPER(role)='SUPER_ADMIN' THEN 0 WHEN UPPER(role)='ADMIN' THEN 1 ELSE 2 END, name ASC, id ASC
-        `)
-      : await dbQuery(`
-          SELECT id,name,email,role,organization,department,position,is_verified,is_active,created_at
-          FROM users
-          WHERE UPPER(role)='TEACHER'
-          ORDER BY name ASC, id ASC
-        `);
+    // Account-directory data is restricted to Super Admin. Regular Admins
+    // use reservation records and Person Finder for operational Teacher details.
+    const rows=await dbQuery(`
+      SELECT id,name,email,role,organization,department,position,is_verified,is_active,created_at
+      FROM users
+      ORDER BY CASE WHEN UPPER(role)='SUPER_ADMIN' THEN 0 WHEN UPPER(role)='ADMIN' THEN 1 ELSE 2 END, name ASC, id ASC
+    `);
     res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');
     res.json(rows.map(row=>({
       id:Number(row.id),
@@ -1196,7 +1236,7 @@ app.get('/api/users', async(req,res)=>{
 
 app.get('/api/users/capacity', async(req,res)=>{
   try{
-    const admin=await requireAdminAuth(req,res);
+    const admin=await requireSuperAdminAuth(req,res);
     if(!admin) return;
     const rows=await dbQuery('SELECT COUNT(*) AS total FROM users');
     const currentCount=Number(rows[0]?.total||0);
@@ -1218,7 +1258,7 @@ app.post('/api/users', async(req,res)=>{
   let lockAcquired=false;
   let transactionStarted=false;
   try{
-    const admin=await requireAdminAuth(req,res);
+    const admin=await requireSuperAdminAuth(req,res);
     if(!admin) return;
 
     const name=String(req.body.name||'').trim().slice(0,255);
@@ -1229,7 +1269,7 @@ app.post('/api/users', async(req,res)=>{
     if(!name) return res.status(400).json({message:'Full name is required.'});
     if(!allowedEmail(email)) return res.status(400).json({message:'Only @gmail.com and @cmdi.edu.ph accounts are allowed.'});
     if(!['TEACHER','ADMIN'].includes(role)) return res.status(400).json({message:'Only Teacher and Admin accounts can be created here. SUPER_ADMIN accounts must use the secure one-time provisioning command.'});
-    if(role==='ADMIN' && !isSuperAdminRole(admin.role)) return res.status(403).json({message:'Only the Super Admin can create Admin accounts.'});
+    if(!canCreateAccount(admin.role, role)) return res.status(403).json({message:role==='ADMIN'?'Only the Super Admin can create Admin accounts.':'You are not allowed to create this account type.'});
     if(!strongPassword(password)) return res.status(400).json({message:'Password must be at least 8 characters and contain a letter and a number.'});
 
     const passwordHash=await bcrypt.hash(password,12);
@@ -1323,7 +1363,7 @@ app.post('/api/users', async(req,res)=>{
 
 app.patch('/api/users/:id', async(req,res)=>{
   try{
-    const actor=await requireAdminAuth(req,res);
+    const actor=await requireSuperAdminAuth(req,res);
     if(!actor) return;
     const targetId=Number(req.params.id);
     if(!Number.isInteger(targetId)||targetId<=0) return res.status(400).json({message:'Invalid user reference.'});
@@ -1331,8 +1371,7 @@ app.patch('/api/users/:id', async(req,res)=>{
     const target=(await dbQuery('SELECT id,name,email,role,organization,department,position,is_active,is_verified FROM users WHERE id=? LIMIT 1',[targetId]))[0];
     if(!target) return res.status(404).json({message:'User account not found.'});
     const targetRole=normalizeRole(target.role);
-    if(targetRole==='SUPER_ADMIN') return res.status(403).json({message:'The Super Admin account is protected and cannot be modified here.'});
-    if(!isSuperAdminRole(actor.role) && targetRole!=='TEACHER') return res.status(403).json({message:'Admins can manage Teacher accounts only.'});
+    if(!canManageAccount(actor.role, targetRole, 'update')) return res.status(403).json({message:'You are not allowed to modify this account type.'});
 
     if(req.body.isActive!==undefined && typeof req.body.isActive!=='boolean') return res.status(400).json({message:'Account status must be a boolean value.'});
     const nextRole=req.body.role===undefined?targetRole:normalizeRole(req.body.role);
@@ -1342,7 +1381,7 @@ app.patch('/api/users/:id', async(req,res)=>{
     if(!nextName) return res.status(400).json({message:'Full name is required.'});
     if(!allowedEmail(nextEmail)) return res.status(400).json({message:'Only @gmail.com and @cmdi.edu.ph accounts are allowed.'});
     if(!['TEACHER','ADMIN'].includes(nextRole)) return res.status(400).json({message:'Only Teacher and Admin roles are available for account management.'});
-    if(!isSuperAdminRole(actor.role) && nextRole!=='TEACHER') return res.status(403).json({message:'Admins cannot assign or change accounts to the Admin role.'});
+    if(!canCreateAccount(actor.role, nextRole)) return res.status(403).json({message:'You are not allowed to assign this account role.'});
     const emailChanged=nextEmail!==normalizeEmail(target.email);
     const roleChanged=nextRole!==targetRole;
     const nextPosition=roleChanged?(nextRole==='ADMIN'?'Administrator':'Teacher'):(target.position||'');
@@ -1381,7 +1420,7 @@ app.patch('/api/users/:id', async(req,res)=>{
 
 app.delete('/api/users/:id', async(req,res)=>{
   try{
-    const actor=await requireAdminAuth(req,res);
+    const actor=await requireSuperAdminAuth(req,res);
     if(!actor) return;
     const targetId=Number(req.params.id);
     if(!Number.isInteger(targetId)||targetId<=0) return res.status(400).json({message:'Invalid user reference.'});
@@ -1389,8 +1428,7 @@ app.delete('/api/users/:id', async(req,res)=>{
     const target=(await dbQuery('SELECT id,role,is_active FROM users WHERE id=? LIMIT 1',[targetId]))[0];
     if(!target) return res.status(404).json({message:'User account not found.'});
     const targetRole=normalizeRole(target.role);
-    if(targetRole==='SUPER_ADMIN') return res.status(403).json({message:'The Super Admin account is protected.'});
-    if(!isSuperAdminRole(actor.role) && targetRole!=='TEACHER') return res.status(403).json({message:'Admins can deactivate Teacher accounts only.'});
+    if(!canManageAccount(actor.role, targetRole, 'deactivate')) return res.status(403).json({message:'You are not allowed to deactivate this account type.'});
     await dbQuery('UPDATE users SET is_active=0 WHERE id=?',[targetId]);
     await dbQuery('DELETE FROM auth_sessions WHERE user_id=?',[targetId]);
     await writeAuditEvent({
@@ -1701,6 +1739,30 @@ async function assertWeeklyScheduleNoOverlap(data, excludeId = null) {
   }
 }
 
+async function findScheduleAffectedReservations(data) {
+  const rows = await dbQuery(
+    `SELECT id,user_id,user_name,user_email,reservation_date,time_slot,status
+     FROM reservations WHERE facility_id=? AND status IN ('PENDING','APPROVED')
+       AND (DATE(reservation_date)>=COALESCE(?,DATE(reservation_date)))
+       AND (DATE(reservation_date)<=COALESCE(?,DATE(reservation_date)))
+       AND DAYNAME(reservation_date)=? ORDER BY reservation_date,time_slot`,
+    [data.facilityId, data.termStart || null, data.termEnd || null, data.dayOfWeek]
+  );
+  const start = dbTimeMinutes(data.startTime), end = dbTimeMinutes(data.endTime);
+  return rows.filter(row => {
+    const [a,b] = timeSlotParts(row.time_slot);
+    return intervalsOverlap(start, end, a, b);
+  });
+}
+
+async function notifyScheduleAffectedUsers(rows, facility, actor, scheduleId) {
+  for (const row of rows) if (row.user_id) {
+    await createNotification({ recipientUserId:Number(row.user_id), type:'FACILITY_SCHEDULE_CHANGED',
+      eventKey:`schedule:${scheduleId}:changed:${row.id}`, title:'Facility schedule changed',
+      message:`The official schedule for ${facility.name} was changed by ${actor.name}. Your existing ${row.status.toLowerCase()} reservation on ${String(row.reservation_date).slice(0,10)} · ${row.time_slot} was not cancelled. Please review your reservation details or contact the administration.` });
+  }
+}
+
 app.post('/api/super-admin/weekly-schedules', async (req, res) => {
   const actor = await requireSuperAdminAuth(req, res);
   if (!actor) return;
@@ -1708,27 +1770,34 @@ app.post('/api/super-admin/weekly-schedules', async (req, res) => {
     const data = normalizeSchedulePayload(req.body);
     const reason = String(req.body.reason || '').trim();
     if (reason.length < 5) return res.status(400).json({ message: 'Provide a reason of at least five characters for the schedule change.' });
-    const facility = (await dbQuery('SELECT id,name,building FROM facilities WHERE id=? LIMIT 1', [data.facilityId]))[0];
+    const facility = (await dbQuery('SELECT id,name,building,is_archived FROM facilities WHERE id=? LIMIT 1', [data.facilityId]))[0];
     if (!facility) return res.status(404).json({ message: 'The selected facility was not found.' });
-    if (data.isActive) await assertWeeklyScheduleNoOverlap(data);
-    const result = await dbQuery(
-      `INSERT INTO weekly_room_schedules
+    if (Number(facility.is_archived || 0)) return res.status(409).json({ message:'Cannot add a schedule to an archived facility.' });
+    const scheduleResult = await withReservationLock([`facility-schedule:${data.facilityId}`], async () => {
+      if (data.isActive) await assertWeeklyScheduleNoOverlap(data);
+      const affected = data.isActive ? await findScheduleAffectedReservations(data) : [];
+      if (affected.some(row => String(row.status).toUpperCase() === 'APPROVED')) {
+        throw Object.assign(new Error('This schedule change conflicts with an approved reservation. Resolve the approved reservation through the authorized reservation workflow before changing this schedule.'), { status:409, affectedReservations:affected.map(r=>({id:Number(r.id),userName:r.user_name,userEmail:r.user_email,date:String(r.reservation_date).slice(0,10),timeSlot:r.time_slot,status:r.status})) });
+      }
+      if (affected.length && req.body.confirmAffected !== true) {
+        throw Object.assign(new Error(`This schedule overlaps ${affected.length} pending reservation(s). Review and confirm; reservations will not be cancelled.`), { status:409, affectedReservations:affected.map(r=>({id:Number(r.id),userName:r.user_name,userEmail:r.user_email,date:String(r.reservation_date).slice(0,10),timeSlot:r.time_slot,status:r.status})) });
+      }
+      const row = await dbTransaction(async connection=>{const query=queryForConnection(connection);
+      const result=await query(`INSERT INTO weekly_room_schedules
        (facility_id,day_of_week,start_time,end_time,activity_name,course_code,course_title,program,year_block,instructor,term_start,term_end,term_dates_text,is_active)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [data.facilityId,data.dayOfWeek,data.startTime,data.endTime,data.activityName,data.courseCode,data.courseTitle,data.program,data.yearBlock,data.instructor,data.termStart,data.termEnd,data.termDatesText,data.isActive ? 1 : 0]
-    );
-    await dbQuery(
-      `UPDATE facilities SET schedule_configured = (
-         SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END
-         FROM weekly_room_schedules WHERE facility_id=? AND is_active=1
-       ) WHERE id=?`,
-      [data.facilityId, data.facilityId]
-    );
-    const row = (await dbQuery('SELECT * FROM weekly_room_schedules WHERE id=?', [result.insertId]))[0];
-    await writeAuditEvent({ actor, action: 'WEEKLY_SCHEDULE_CREATED', entityType: 'WEEKLY_ROOM_SCHEDULE', entityId: result.insertId, newValues: data, reason });
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,[data.facilityId,data.dayOfWeek,data.startTime,data.endTime,data.activityName,data.courseCode,data.courseTitle,data.program,data.yearBlock,data.instructor,data.termStart,data.termEnd,data.termDatesText,data.isActive ? 1 : 0]);
+      await query(`UPDATE facilities SET schedule_configured=(SELECT CASE WHEN COUNT(*)>0 THEN 1 ELSE 0 END FROM weekly_room_schedules WHERE facility_id=? AND is_active=1) WHERE id=?`,[data.facilityId,data.facilityId]);
+      const created=(await query('SELECT * FROM weekly_room_schedules WHERE id=?',[result.insertId]))[0];
+      await writeAuditEvent({actor,action:'WEEKLY_SCHEDULE_CREATED',entityType:'WEEKLY_ROOM_SCHEDULE',entityId:result.insertId,newValues:data,reason},query);return created;
+      });
+      return { row, affected };
+    });
+    const { row, affected } = scheduleResult;
+    if (affected.length) await notifyScheduleAffectedUsers(affected, facility, actor, Number(row.id));
+    publishSystemEvent('SCHEDULE_CREATED',{facilityId:data.facilityId});
     res.status(201).json(mapWeekly(row));
   } catch (error) {
-    res.status(error.status || 500).json({ message: error.message || 'Unable to create the weekly schedule.' });
+    res.status(error.status || 500).json({ message: error.message || 'Unable to create the weekly schedule.', affectedReservations:error.affectedReservations || [] });
   }
 });
 
@@ -1758,28 +1827,33 @@ app.patch('/api/super-admin/weekly-schedules/:id', async (req, res) => {
     });
     const reason = String(req.body.reason || '').trim();
     if (reason.length < 5) return res.status(400).json({ message: 'Provide a reason of at least five characters for the schedule change.' });
-    const facility = (await dbQuery('SELECT id FROM facilities WHERE id=? LIMIT 1', [merged.facilityId]))[0];
+    const facility = (await dbQuery('SELECT id,name,is_archived FROM facilities WHERE id=? LIMIT 1', [merged.facilityId]))[0];
     if (!facility) return res.status(404).json({ message: 'The selected facility was not found.' });
-    if (merged.isActive) await assertWeeklyScheduleNoOverlap(merged, id);
-    await dbQuery(
-      `UPDATE weekly_room_schedules SET facility_id=?,day_of_week=?,start_time=?,end_time=?,activity_name=?,course_code=?,course_title=?,program=?,year_block=?,instructor=?,term_start=?,term_end=?,term_dates_text=?,is_active=? WHERE id=?`,
-      [merged.facilityId,merged.dayOfWeek,merged.startTime,merged.endTime,merged.activityName,merged.courseCode,merged.courseTitle,merged.program,merged.yearBlock,merged.instructor,merged.termStart,merged.termEnd,merged.termDatesText,merged.isActive ? 1 : 0,id]
-    );
-    for (const facilityId of new Set([Number(current.facility_id), Number(merged.facilityId)])) {
-      if (!facilityId) continue;
-      await dbQuery(
-        `UPDATE facilities SET schedule_configured = (
-           SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END
-           FROM weekly_room_schedules WHERE facility_id=? AND is_active=1
-         ) WHERE id=?`,
-        [facilityId, facilityId]
-      );
-    }
-    const row = (await dbQuery('SELECT * FROM weekly_room_schedules WHERE id=?', [id]))[0];
-    await writeAuditEvent({ actor, action: 'WEEKLY_SCHEDULE_UPDATED', entityType: 'WEEKLY_ROOM_SCHEDULE', entityId: id, previousValues: mapWeekly(current), newValues: merged, reason });
+    if (Number(facility.is_archived || 0)) return res.status(409).json({message:'Cannot activate or modify a schedule for an archived facility.'});
+    const scheduleKeys = [...new Set([Number(current.facility_id), Number(merged.facilityId)].filter(Boolean).map(id => `facility-schedule:${id}`))];
+    const scheduleResult = await withReservationLock(scheduleKeys, async () => {
+      if (merged.isActive) await assertWeeklyScheduleNoOverlap(merged, id);
+      const affected = merged.isActive ? await findScheduleAffectedReservations(merged) : [];
+      if (affected.some(row => String(row.status).toUpperCase() === 'APPROVED')) {
+        throw Object.assign(new Error('This schedule change conflicts with an approved reservation. Resolve the approved reservation through the authorized reservation workflow before changing this schedule.'), { status:409, affectedReservations:affected.map(r=>({id:Number(r.id),userName:r.user_name,userEmail:r.user_email,date:String(r.reservation_date).slice(0,10),timeSlot:r.time_slot,status:r.status})) });
+      }
+      if (affected.length && req.body.confirmAffected !== true) {
+        throw Object.assign(new Error(`This change overlaps ${affected.length} pending reservation(s). Review and confirm; reservations will not be cancelled.`), { status:409, affectedReservations:affected.map(r=>({id:Number(r.id),userName:r.user_name,userEmail:r.user_email,date:String(r.reservation_date).slice(0,10),timeSlot:r.time_slot,status:r.status})) });
+      }
+      const row = await dbTransaction(async connection=>{const query=queryForConnection(connection);
+      await query(`UPDATE weekly_room_schedules SET facility_id=?,day_of_week=?,start_time=?,end_time=?,activity_name=?,course_code=?,course_title=?,program=?,year_block=?,instructor=?,term_start=?,term_end=?,term_dates_text=?,is_active=? WHERE id=?`,[merged.facilityId,merged.dayOfWeek,merged.startTime,merged.endTime,merged.activityName,merged.courseCode,merged.courseTitle,merged.program,merged.yearBlock,merged.instructor,merged.termStart,merged.termEnd,merged.termDatesText,merged.isActive ? 1 : 0,id]);
+      for(const facilityId of new Set([Number(current.facility_id),Number(merged.facilityId)])){if(!facilityId)continue;await query(`UPDATE facilities SET schedule_configured=(SELECT CASE WHEN COUNT(*)>0 THEN 1 ELSE 0 END FROM weekly_room_schedules WHERE facility_id=? AND is_active=1) WHERE id=?`,[facilityId,facilityId]);}
+      const updated=(await query('SELECT * FROM weekly_room_schedules WHERE id=?',[id]))[0];
+      await writeAuditEvent({actor,action:'WEEKLY_SCHEDULE_UPDATED',entityType:'WEEKLY_ROOM_SCHEDULE',entityId:id,previousValues:mapWeekly(current),newValues:merged,reason},query);return updated;
+      });
+      return { row, affected };
+    });
+    const { row, affected } = scheduleResult;
+    if (affected.length) await notifyScheduleAffectedUsers(affected, facility, actor, id);
+    publishSystemEvent('SCHEDULE_UPDATED',{facilityId:merged.facilityId});
     res.json(mapWeekly(row));
   } catch (error) {
-    res.status(error.status || 500).json({ message: error.message || 'Unable to update the weekly schedule.' });
+    res.status(error.status || 500).json({ message: error.message || 'Unable to update the weekly schedule.', affectedReservations:error.affectedReservations || [] });
   }
 });
 
@@ -1793,19 +1867,61 @@ app.delete('/api/super-admin/weekly-schedules/:id', async (req, res) => {
     if (reason.length < 5) return res.status(400).json({ message: 'Provide a reason of at least five characters to deactivate this schedule.' });
     const current = (await dbQuery('SELECT * FROM weekly_room_schedules WHERE id=? LIMIT 1', [id]))[0];
     if (!current) return res.status(404).json({ message: 'Weekly schedule not found.' });
-    await dbQuery('UPDATE weekly_room_schedules SET is_active=0 WHERE id=?', [id]);
-    await dbQuery(
-      `UPDATE facilities SET schedule_configured = (
-         SELECT CASE WHEN COUNT(*) > 0 THEN 1 ELSE 0 END
-         FROM weekly_room_schedules WHERE facility_id=? AND is_active=1
-       ) WHERE id=?`,
-      [Number(current.facility_id), Number(current.facility_id)]
-    );
-    await writeAuditEvent({ actor, action: 'WEEKLY_SCHEDULE_DEACTIVATED', entityType: 'WEEKLY_ROOM_SCHEDULE', entityId: id, previousValues: mapWeekly(current), newValues: { ...mapWeekly(current), isActive: false }, reason });
+    await withReservationLock([`facility-schedule:${Number(current.facility_id)}`], async () => dbTransaction(async connection=>{const query=queryForConnection(connection);await query('UPDATE weekly_room_schedules SET is_active=0 WHERE id=?',[id]);await query(`UPDATE facilities SET schedule_configured=(SELECT CASE WHEN COUNT(*)>0 THEN 1 ELSE 0 END FROM weekly_room_schedules WHERE facility_id=? AND is_active=1) WHERE id=?`,[Number(current.facility_id),Number(current.facility_id)]);await writeAuditEvent({actor,action:'WEEKLY_SCHEDULE_DEACTIVATED',entityType:'WEEKLY_ROOM_SCHEDULE',entityId:id,previousValues:mapWeekly(current),newValues:{...mapWeekly(current),isActive:false},reason},query);}));
+    publishSystemEvent('SCHEDULE_DEACTIVATED',{facilityId:Number(current.facility_id)});
     res.json({ message: 'Weekly schedule deactivated. The original record is preserved.' });
   } catch (error) {
     res.status(500).json({ message: 'Unable to deactivate the weekly schedule.' });
   }
+});
+
+app.get('/api/super-admin/facilities', async (req, res) => {
+  const actor = await requireSuperAdminAuth(req, res); if (!actor) return;
+  try { const rows = await dbQuery('SELECT * FROM facilities ORDER BY COALESCE(is_archived,0),building,name'); res.json(rows.map(mapFacility)); }
+  catch { res.status(500).json({ message: 'Unable to load facility management records.' }); }
+});
+
+app.post('/api/super-admin/facilities', async (req, res) => {
+  const actor = await requireSuperAdminAuth(req, res); if (!actor) return;
+  try {
+    const b = req.body || {}, reason = String(b.reason || '').trim();
+    const name=String(b.name||'').trim().slice(0,255), building=String(b.building||'').trim().slice(0,255), buildingCode=String(b.buildingCode||'').trim().slice(0,100), type=String(b.type||'').trim().slice(0,100);
+    if (!name || !building || !buildingCode || !type) return res.status(400).json({message:'Room name, building, building code, and facility type are required.'});
+    if (reason.length < 5) return res.status(400).json({message:'Provide a reason of at least five characters for facility creation.'});
+    let capacity = b.capacity === '' || b.capacity == null ? null : Number(b.capacity); if (type.toLowerCase()==='classroom') capacity=55;
+    if (capacity!==null && (!Number.isInteger(capacity)||capacity<1||capacity>10000)) return res.status(400).json({message:'Capacity must be blank or a whole number from 1 to 10,000.'});
+    const status=String(b.status||'AVAILABLE').toUpperCase(); if(!['AVAILABLE','MAINTENANCE','INACTIVE','CLOSED','DISABLED','UNAVAILABLE'].includes(status))return res.status(400).json({message:'Choose a valid facility status.'});
+    const imageUrl=String(b.imageUrl||'').trim().slice(0,1000); if(imageUrl){try{const u=new URL(imageUrl);if(!['http:','https:'].includes(u.protocol))throw Error();}catch{return res.status(400).json({message:'Facility image must be a valid HTTP or HTTPS URL.'});}}
+    const amenities=JSON.stringify((Array.isArray(b.amenities)?b.amenities:String(b.amenities||'').split(',')).map(x=>String(x).trim()).filter(Boolean).slice(0,30));
+    const row=await dbTransaction(async connection=>{
+      const query=queryForConnection(connection);
+      const result=await query(`INSERT INTO facilities (name,building,building_code,floor,capacity,type,description,location_description,status,schedule_configured,amenities,image_url,is_archived) VALUES (?,?,?,?,?,?,?,?,?,0,?,?,0)`,[name,building,buildingCode,String(b.floor||'').trim().slice(0,50)||null,capacity,type,String(b.description||'').trim().slice(0,5000),String(b.locationDescription||'').trim().slice(0,255)||null,status,amenities,imageUrl||null]);
+      const created=(await query('SELECT * FROM facilities WHERE id=?',[result.insertId]))[0];
+      await writeAuditEvent({actor,action:'FACILITY_CREATED',entityType:'FACILITY',entityId:result.insertId,newValues:mapFacility(created),reason},query);
+      return created;
+    });
+    publishSystemEvent('FACILITY_CREATED',{facilityId:Number(row.id)}); res.status(201).json(mapFacility(row));
+  } catch(error){res.status(error.status||500).json({message:error.message||'Unable to create facility.'});}
+});
+
+app.post('/api/super-admin/facilities/:id/archive', async (req,res)=>{
+  const actor=await requireSuperAdminAuth(req,res); if(!actor)return;
+  try{
+    const id=Number(req.params.id), reason=String(req.body.reason||'').trim(); if(!Number.isInteger(id)||id<=0)return res.status(400).json({message:'Invalid facility reference.'});
+    if(reason.length<5)return res.status(400).json({message:'Provide a reason of at least five characters to archive this facility.'});
+    const current=(await dbQuery('SELECT * FROM facilities WHERE id=? LIMIT 1',[id]))[0]; if(!current)return res.status(404).json({message:'Facility not found.'});
+    if(Number(current.is_archived))return res.status(409).json({message:'This facility is already archived.'});
+    const affected=await dbQuery(`SELECT id,user_id,user_name,user_email,reservation_date,time_slot,status FROM reservations WHERE facility_id=? AND status IN ('PENDING','APPROVED') ORDER BY reservation_date,time_slot`,[id]);
+    if(affected.length && req.body.confirmAffected!==true)return res.status(409).json({message:`Archiving affects ${affected.length} pending or approved reservation(s). Review them and confirm; no reservation will be cancelled.`,affectedReservations:affected.map(r=>({id:Number(r.id),userId:r.user_id,userName:r.user_name,userEmail:r.user_email,date:String(r.reservation_date).slice(0,10),timeSlot:r.time_slot,status:r.status}))});
+    await dbTransaction(async connection=>{const query=queryForConnection(connection);await query("UPDATE facilities SET is_archived=1,archived_at=NOW(),archived_by_user_id=?,archive_reason=?,archived_previous_status=status,status='INACTIVE' WHERE id=?",[actor.id,reason,id]);await writeAuditEvent({actor,action:'FACILITY_ARCHIVED',entityType:'FACILITY',entityId:id,previousValues:mapFacility(current),newValues:{...mapFacility(current),isArchived:true,status:'INACTIVE'},reason},query);});
+    for(const r of affected){if(r.user_id)await createNotification({recipientUserId:Number(r.user_id),type:'FACILITY_ARCHIVED',eventKey:`facility:${id}:archived:${r.id}`,title:'Facility archived',message:`${current.name} has been archived. Your existing reservation (${String(r.reservation_date).slice(0,10)} · ${r.time_slot}) was not automatically cancelled. Please contact the administration for guidance.`});}
+    publishSystemEvent('FACILITY_ARCHIVED',{facilityId:id}); res.json({message:'Facility archived. Historical reservations and schedules were preserved.',affectedCount:affected.length});
+  }catch(error){res.status(error.status||500).json({message:error.message||'Unable to archive facility.'});}
+});
+
+app.post('/api/super-admin/facilities/:id/restore', async(req,res)=>{
+  const actor=await requireSuperAdminAuth(req,res);if(!actor)return;
+  try{const id=Number(req.params.id),reason=String(req.body.reason||'').trim();if(!Number.isInteger(id)||id<=0)return res.status(400).json({message:'Invalid facility reference.'});if(reason.length<5)return res.status(400).json({message:'Provide a reason of at least five characters to restore this facility.'});const current=(await dbQuery('SELECT * FROM facilities WHERE id=?',[id]))[0];if(!current)return res.status(404).json({message:'Facility not found.'});if(!Number(current.is_archived))return res.status(409).json({message:'This facility is not archived.'});const row=await dbTransaction(async connection=>{const query=queryForConnection(connection);await query("UPDATE facilities SET is_archived=0,archived_at=NULL,archived_by_user_id=NULL,archive_reason=NULL,status=COALESCE(NULLIF(archived_previous_status,''),'AVAILABLE'),archived_previous_status=NULL WHERE id=?",[id]);const restored=(await query('SELECT * FROM facilities WHERE id=?',[id]))[0];await writeAuditEvent({actor,action:'FACILITY_RESTORED',entityType:'FACILITY',entityId:id,previousValues:mapFacility(current),newValues:mapFacility(restored),reason},query);return restored;});publishSystemEvent('FACILITY_RESTORED',{facilityId:id});res.json(mapFacility(row));}catch(error){res.status(error.status||500).json({message:error.message||'Unable to restore facility.'});}
 });
 
 app.patch('/api/super-admin/facilities/:id', async (req, res) => {
@@ -1845,15 +1961,11 @@ app.patch('/api/super-admin/facilities/:id', async (req, res) => {
       const values = Array.isArray(req.body.amenities) ? req.body.amenities : String(req.body.amenities).split(',');
       amenities = JSON.stringify(values.map(value => String(value).trim()).filter(Boolean).slice(0, 30));
     }
-    await dbQuery(
+    const updated = await dbTransaction(async connection=>{const query=queryForConnection(connection);await query(
       `UPDATE facilities SET name=?,building=?,building_code=?,floor=?,capacity=?,type=?,description=?,location_description=?,status=?,amenities=?,image_url=? WHERE id=?`,
       [name,building,buildingCode,floor,capacity,type,description,locationDescription,status,amenities,imageUrl || null,id]
-    );
-    const updated = (await dbQuery('SELECT * FROM facilities WHERE id=?', [id]))[0];
-    await writeAuditEvent({
-      actor, action: 'FACILITY_UPDATED', entityType: 'FACILITY', entityId: id,
-      previousValues: mapFacility(current), newValues: mapFacility(updated), reason
-    });
+    );const next=(await query('SELECT * FROM facilities WHERE id=?',[id]))[0];await writeAuditEvent({actor,action:'FACILITY_UPDATED',entityType:'FACILITY',entityId:id,previousValues:mapFacility(current),newValues:mapFacility(next),reason},query);return next;});
+    publishSystemEvent('FACILITY_UPDATED',{facilityId:id});
     res.json(mapFacility(updated));
   } catch (error) {
     console.error(`RÉROOM facility update failed: ${error.message || error}`);
@@ -1886,8 +1998,9 @@ app.post('/api/super-admin/reservations/:id/override', async (req, res) => {
       });
     }
     const facilityId = Number(current.facility_id) || null;
-    const lockKey = `${facilityId || `${current.building}|${current.room_name}`}|${String(current.reservation_date).slice(0, 10)}`;
-    const updated = await withReservationLock(lockKey, async connection => {
+    const decisionDate = String(current.reservation_date).slice(0,10);
+    const lockKey = `${facilityId || `${current.building}|${current.room_name}`}|${decisionDate}`;
+    const updated = await withReservationLock([lockKey, `facility-schedule:${facilityId}`, `requester:${current.user_id || current.user_email}|${decisionDate}`], async connection => {
       const query = async (sql, params = []) => {
         const [rows] = await connection.query(sql, params);
         return rows;
@@ -2176,46 +2289,263 @@ app.post('/api/notifications/:id/read',async(req,res)=>{
   }catch(e){res.status(500).json({message:'Unable to mark notification as read.'});}
 });
 
-app.get('/api/facilities',async(req,res)=>{try{if(!await requireAuth(req,res))return;res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const rows=await dbQuery('SELECT * FROM facilities ORDER BY building,name');res.json(rows.map(mapFacility));}catch(e){res.status(500).json({message:'Unable to load facilities.'})}});
+app.get('/api/facilities',async(req,res)=>{try{if(!await requireAuth(req,res))return;res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const rows=await dbQuery('SELECT * FROM facilities WHERE COALESCE(is_archived,0)=0 ORDER BY building,name');res.json(rows.map(mapFacility));}catch(e){res.status(500).json({message:'Unable to load facilities.'})}});
 app.get('/api/reservations',async(req,res)=>{try{const user=await requireAuth(req,res);if(!user)return;res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const isAdmin=isAdminRole(user.role);const rows=await dbQuery(`SELECT r.*, f.name AS facility_lookup_name, f.type AS facility_type, f.image_url AS facility_image_url, du.name AS decision_by_name, du.email AS decision_by_email, sr.delivery_status AS start_reminder_status, sr.sent_at AS start_reminder_sent_at, er.delivery_status AS end_reminder_status, er.sent_at AS end_reminder_sent_at FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id LEFT JOIN users du ON du.id=r.decision_by_user_id LEFT JOIN reservation_reminders sr ON sr.reservation_id=r.id AND sr.reminder_type='START' LEFT JOIN reservation_reminders er ON er.reservation_id=r.id AND er.reminder_type='END' WHERE ?=1 OR r.user_id=? OR (r.user_id IS NULL AND LOWER(r.user_email)=LOWER(?)) ORDER BY r.id DESC`,[isAdmin?1:0,user.id,user.email]);res.json(rows.map(mapReservation));}catch(e){res.status(500).json({message:'Unable to load reservations.'})}});
 
-app.get('/api/weekly-room-schedules',async(req,res)=>{try{if(!await requireAuth(req,res))return;res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const rows=await dbQuery(`SELECT * FROM weekly_room_schedules WHERE is_active=1 AND HOUR(start_time)<24 AND HOUR(end_time)<24 AND end_time>start_time AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY') AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%' ORDER BY facility_id,day_of_week,start_time`);res.json(rows.map(mapWeekly));}catch(e){res.status(500).json({message:'Unable to load recurring room schedules.'})}});
+app.get('/api/weekly-room-schedules',async(req,res)=>{try{if(!await requireAuth(req,res))return;res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const rows=await dbQuery(`SELECT w.* FROM weekly_room_schedules w INNER JOIN facilities f ON f.id=w.facility_id WHERE COALESCE(f.is_archived,0)=0 AND w.is_active=1 AND HOUR(w.start_time)<24 AND HOUR(w.end_time)<24 AND w.end_time>w.start_time AND UPPER(TRIM(w.activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY') AND UPPER(TRIM(w.activity_name)) NOT LIKE 'APPROVED BY:%' ORDER BY w.facility_id,w.day_of_week,w.start_time`);res.json(rows.map(mapWeekly));}catch(e){res.status(500).json({message:'Unable to load recurring room schedules.'})}});
 
 
-function buildRoomAvailabilitySegments(weeklyRows, reservationRows){
-  const operatingStart=runtimeSystemSettings.reservationStartMinutes;
-  const operatingEnd=runtimeSystemSettings.reservationEndMinutes;
-  const points=new Set([operatingStart,operatingEnd]);
-  const intervals=[];
-  for(const row of weeklyRows||[]){
-    const start=dbTimeMinutes(row.start_time), end=dbTimeMinutes(row.end_time);
-    if(Number.isFinite(start)&&Number.isFinite(end)&&end>start){
-      const a=Math.max(operatingStart,start), b=Math.min(operatingEnd,end);
-      if(b>a){intervals.push({start:a,end:b,status:'OCCUPIED'});points.add(a);points.add(b);}
+
+
+// Authenticated, database-backed availability for the visible calendar range.
+// Only non-private occupancy intervals are returned; reservation identities,
+// purposes, and other account details are never exposed by this endpoint.
+app.get('/api/facility-availability', async (req, res) => {
+  try {
+    const user = await requireAuth(req, res);
+    if (!user) return;
+    const startDate = String(req.query.startDate || '').trim();
+    const endDate = String(req.query.endDate || '').trim();
+    const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T12:00:00Z`));
+    if (!validDate(startDate) || !validDate(endDate) || endDate < startDate) {
+      return res.status(400).json({ message: 'A valid availability date range is required.' });
     }
-  }
-  for(const row of reservationRows||[]){
-    const [rawStart,rawEnd]=timeSlotParts(row.time_slot);
-    if(Number.isFinite(rawStart)&&Number.isFinite(rawEnd)&&rawEnd>rawStart){
-      const a=Math.max(operatingStart,rawStart), b=Math.min(operatingEnd,rawEnd);
-      if(b>a){intervals.push({start:a,end:b,status:String(row.status||'').toUpperCase()==='PENDING'?'PENDING':'OCCUPIED'});points.add(a);points.add(b);}
+    const rangeDays = Math.round((Date.parse(`${endDate}T12:00:00Z`) - Date.parse(`${startDate}T12:00:00Z`)) / 86400000) + 1;
+    if (rangeDays > 45) return res.status(400).json({ message: 'Availability can be requested for up to 45 days at a time.' });
+
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.set('Pragma', 'no-cache');
+    const [facilityRows, weeklyRows, reservationRows] = await Promise.all([
+      dbQuery(`SELECT * FROM facilities WHERE COALESCE(is_archived,0)=0 ORDER BY building,name`),
+      dbQuery(`SELECT * FROM weekly_room_schedules
+        WHERE is_active=1 AND HOUR(start_time)<24 AND HOUR(end_time)<24
+          AND end_time>start_time
+          AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY')
+          AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%'
+          AND (term_start IS NULL OR term_start<=?)
+          AND (term_end IS NULL OR term_end>=?)`, [endDate, startDate]),
+      dbQuery(`SELECT facility_id,room_name,building,reservation_date,time_slot,status
+        FROM reservations
+        WHERE reservation_date BETWEEN ? AND ? AND status IN ('PENDING','APPROVED')`, [startDate, endDate])
+    ]);
+
+    const facilities = facilityRows.map(mapFacility);
+    const byDate = {};
+    const today = manilaTodayISO();
+    const currentMinutes = manilaCurrentMinutes();
+    const operatingStart = runtimeSystemSettings.reservationStartMinutes;
+    const operatingEnd = runtimeSystemSettings.reservationEndMinutes;
+    const excludedStatuses = new Set(['MAINTENANCE','INACTIVE','CLOSED','DISABLED','UNAVAILABLE','ARCHIVED']);
+
+    for (let offset = 0; offset < rangeDays; offset++) {
+      const date = new Date(Date.parse(`${startDate}T12:00:00Z`) + offset * 86400000).toISOString().slice(0,10);
+      const dayName = new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { weekday:'long', timeZone:'UTC' });
+      const dayFacilities = facilities.map(facility => {
+        const applicable = facility.scheduleConfigured !== false && !excludedStatuses.has(String(facility.status || 'AVAILABLE').toUpperCase()) && date >= today;
+        if (!applicable) return { ...facility, availabilityStatus:'UNAVAILABLE', availableSlots:[], segments:[], operating:false };
+        const facilityWeekly = weeklyRows.filter(row => Number(row.facility_id) === Number(facility.id)
+          && String(row.day_of_week) === dayName
+          && (!row.term_start || String(row.term_start).slice(0,10) <= date)
+          && (!row.term_end || String(row.term_end).slice(0,10) >= date));
+        const facilityReservations = reservationRows.filter(row => String(row.reservation_date).slice(0,10) === date
+          && (Number(row.facility_id) === Number(facility.id)
+            || (row.facility_id == null && String(row.room_name || '').trim().toLowerCase() === String(facility.name || '').trim().toLowerCase()
+              && String(row.building || '').trim().toLowerCase() === String(facility.building || '').trim().toLowerCase())));
+        let segments = buildRoomAvailabilitySegments(facilityWeekly, facilityReservations, operatingStart, operatingEnd, dbTimeMinutes, timeSlotParts);
+        if (date === today) {
+          segments = segments.map(segment => ({ ...segment, start:Math.max(Number(segment.start), currentMinutes) })).filter(segment => segment.end > segment.start);
+        }
+        const availableSlots = segments.filter(segment => segment.status === 'AVAILABLE' && segment.end - segment.start >= 15).map(segment => ({
+          start:segment.start, end:segment.end,
+          startTime:`${String(Math.floor(segment.start/60)).padStart(2,'0')}:${String(segment.start%60).padStart(2,'0')}`,
+          endTime:`${String(Math.floor(segment.end/60)).padStart(2,'0')}:${String(segment.end%60).padStart(2,'0')}`,
+          label:`${formatMinuteClock(segment.start)} – ${formatMinuteClock(segment.end)}`,
+          duration:segment.end-segment.start
+        }));
+        const occupied = segments.some(segment => segment.status !== 'AVAILABLE');
+        const hasAvailable = availableSlots.length > 0;
+        const availabilityStatus = hasAvailable ? (occupied ? 'PARTIALLY_AVAILABLE' : 'AVAILABLE') : 'FULLY_BOOKED';
+        return { ...facility, availabilityStatus, availableSlots, segments, operating:true };
+      });
+      const applicable = dayFacilities.filter(item => item.operating);
+      const availableCount = applicable.filter(item => item.availabilityStatus === 'AVAILABLE').length;
+      const partialCount = applicable.filter(item => item.availabilityStatus === 'PARTIALLY_AVAILABLE').length;
+      const fullCount = applicable.filter(item => item.availabilityStatus === 'FULLY_BOOKED').length;
+      let dayStatus = 'UNAVAILABLE';
+      if (applicable.length) {
+        if (partialCount > 0 || (availableCount > 0 && fullCount > 0)) dayStatus = 'PARTIAL';
+        else if (availableCount > 0) dayStatus = 'AVAILABLE';
+        else dayStatus = 'FULLY_BOOKED';
+      }
+      byDate[date] = { date, dayStatus, counts:{ available:availableCount, partial:partialCount, full:fullCount, applicable:applicable.length }, facilities:dayFacilities };
     }
+    res.json({ startDate, endDate, timeZone:ORGROOM_TIME_ZONE, operatingStart, operatingEnd, days:byDate });
+  } catch (error) {
+    console.error(`RÉROOM facility availability failed: ${error.message || error}`);
+    res.status(500).json({ message:'Unable to calculate facility availability right now.' });
   }
-  const sorted=[...points].sort((a,b)=>a-b);
-  const segments=[];
-  for(let i=0;i<sorted.length-1;i++){
-    const start=sorted[i],end=sorted[i+1];
-    if(end<=start)continue;
-    const active=intervals.filter(x=>x.start<end&&x.end>start);
-    let status='AVAILABLE';
-    if(active.some(x=>x.status==='OCCUPIED')) status='OCCUPIED';
-    else if(active.some(x=>x.status==='PENDING')) status='PENDING';
-    const last=segments[segments.length-1];
-    if(last&&last.status===status&&last.end===start) last.end=end;
-    else segments.push({start,end,status,label:status==='AVAILABLE'?'Available':status==='PENDING'?'Pending reservation request':'Occupied / scheduled'});
-  }
-  return segments;
+});
+
+function formatMinuteClock(minutes) {
+  const value = Number(minutes);
+  const hour24 = Math.floor(value / 60);
+  const minute = value % 60;
+  const hour12 = hour24 % 12 || 12;
+  return `${String(hour12).padStart(2,'0')}:${String(minute).padStart(2,'0')} ${hour24 >= 12 ? 'PM' : 'AM'}`;
 }
+
+// Person Finder: reservation-based scheduled locations only. This endpoint
+// intentionally returns no email, purpose, attendee, decision, or auth fields.
+function personFinderValidDate(value) {
+  const text = String(value || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
+  const date = new Date(`${text}T12:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === text;
+}
+function personFinderValidClock(value) {
+  const match = String(value || '').match(/^(\d{2}):(\d{2})$/);
+  if (!match) return false;
+  const hour = Number(match[1]), minute = Number(match[2]);
+  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+}
+function personFinderDateTime(date, minutes) {
+  return `${date}T${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+}
+function personFinderReservationShape(row) {
+  const [start, end] = timeSlotParts(row.time_slot);
+  return {
+    id: Number(row.id), date: String(row.reservation_date).slice(0, 10),
+    timeSlot: row.time_slot, startTime: String(row.time_slot || '').split(/\s*-\s*/)[0] || '',
+    endTime: String(row.time_slot || '').split(/\s*-\s*/)[1] || '',
+    startMinutes: Number.isFinite(start) ? start : null,
+    endMinutes: Number.isFinite(end) ? end : null,
+    building: row.facility_building || row.building || '',
+    roomName: row.facility_name || row.room_name || 'Room not specified',
+    facilityId: row.facility_id == null ? null : Number(row.facility_id),
+    floor: row.facility_floor || '', status: 'APPROVED'
+  };
+}
+app.get('/api/person-finder/filters', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    if (!['TEACHER', 'ADMIN', 'SUPER_ADMIN'].includes(normalizeRole(actor.role))) return res.status(403).json({ message: 'You are not allowed to use Person Finder.' });
+    const rows = await dbQuery(`SELECT id,name,building FROM facilities WHERE COALESCE(is_archived,0)=0 ORDER BY building,name`);
+    const buildings = [...new Set(rows.map(row => String(row.building || '').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.json({ buildings, rooms: rows.map(row => ({ id: Number(row.id), name: row.name, building: row.building || '' })) });
+  } catch (error) {
+    console.error(`Person Finder filters failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to load building and room filters.' });
+  }
+});
+
+app.get('/api/person-finder/people', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    if (!['TEACHER', 'ADMIN', 'SUPER_ADMIN'].includes(normalizeRole(actor.role))) return res.status(403).json({ message: 'You are not allowed to use Person Finder.' });
+    const query = String(req.query.q || '').replace(/[\\%_]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    if (query.length < 2) return res.json({ people: [] });
+    const people = await dbQuery(
+      `SELECT id, name, email, role FROM users WHERE is_active=1 AND LOWER(name) LIKE LOWER(?) ORDER BY name ASC, id ASC LIMIT 30`,
+      [`%${query}%`]
+    );
+    if (!people.length) return res.json({ people: [] });
+    const ids = people.map(person => Number(person.id));
+    const placeholders = ids.map(() => '?').join(',');
+    const today = manilaTodayISO(), nowMinutes = manilaCurrentMinutes();
+    const emailPlaceholders = people.map(() => '?').join(',');
+    const currentRows = await dbQuery(
+      `SELECT r.id,r.user_id,r.reservation_date,r.time_slot,r.room_name,r.building,r.facility_id,r.user_email,
+              f.name AS facility_name,f.building AS facility_building,f.floor AS facility_floor
+       FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id
+       WHERE (r.user_id IN (${placeholders}) OR (r.user_id IS NULL AND LOWER(r.user_email) IN (${emailPlaceholders})))
+         AND UPPER(TRIM(r.status))='APPROVED' AND r.reservation_date=? ORDER BY r.reservation_date,r.id`,
+      [...ids, ...people.map(person => person.email), today]
+    );
+    const currentByUser = new Map();
+    for (const row of currentRows) {
+      const item = personFinderReservationShape(row);
+      if (item.startMinutes == null || item.endMinutes == null || !(item.startMinutes <= nowMinutes && nowMinutes < item.endMinutes)) continue;
+      const owner = people.find(person => (row.user_id != null && Number(person.id) === Number(row.user_id)) || (row.user_id == null && String(person.email).toLowerCase() === String(row.user_email || '').toLowerCase()));
+      if (!owner) continue;
+      const key = Number(owner.id);
+      if (!currentByUser.has(key)) currentByUser.set(key, []);
+      currentByUser.get(key).push(item);
+    }
+    res.json({ people: people.map(person => ({
+      id: Number(person.id), name: person.name, role: normalizeRole(person.role),
+      currentScheduledLocations: currentByUser.get(Number(person.id)) || []
+    })) });
+  } catch (error) {
+    console.error(`Person Finder search failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to search personnel right now.' });
+  }
+});
+
+app.get('/api/person-finder/people/:id', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    if (!['TEACHER', 'ADMIN', 'SUPER_ADMIN'].includes(normalizeRole(actor.role))) return res.status(403).json({ message: 'You are not allowed to use Person Finder.' });
+    const personId = Number(req.params.id);
+    if (!Number.isSafeInteger(personId) || personId <= 0) return res.status(400).json({ message: 'Invalid personnel record.' });
+    const target = (await dbQuery('SELECT id,name,email,role FROM users WHERE id=? AND is_active=1 LIMIT 1', [personId]))[0];
+    if (!target) return res.status(404).json({ message: 'Personnel record not found.' });
+    const isOwnRecord = Number(actor.id) === personId;
+    const canViewHistory = canViewPersonFinderHistory(actor.role, target.id, actor.id);
+    const today = manilaTodayISO();
+    const query = String(req.query.date || '').trim();
+    const clock = String(req.query.time || '').trim();
+    const building = String(req.query.building || '').trim().slice(0, 100);
+    const roomFilter = String(req.query.room || '').trim().slice(0, 100);
+    if (query && !personFinderValidDate(query)) return res.status(400).json({ message: 'Select a valid date.' });
+    if ((query && (!clock || !personFinderValidClock(clock))) || (!query && clock)) return res.status(400).json({ message: 'Select a valid date and time together.' });
+    if (query && !canViewHistory) {
+      const requestedMinutes = clock ? Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5)) : null;
+      if (query < today || (query === today && requestedMinutes != null && requestedMinutes < manilaCurrentMinutes())) {
+        return res.status(403).json({ message: 'Earlier scheduled-location history is available only to the account owner and authorized administrators.' });
+      }
+    }
+
+
+    // Legacy reservations may not have user_id; match by email privately on the server.
+    const rows = await dbQuery(
+      `SELECT r.id,r.reservation_date,r.time_slot,r.status,r.room_name,r.building,r.facility_id,
+              f.name AS facility_name,f.building AS facility_building,f.floor AS facility_floor
+       FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id
+       WHERE (r.user_id=? OR (r.user_id IS NULL AND LOWER(r.user_email)=LOWER(?)))
+         AND UPPER(TRIM(r.status))='APPROVED'
+       ORDER BY r.reservation_date DESC,r.id DESC LIMIT 500`,
+      [personId, target.email]
+    );
+    const nowMinutes = manilaCurrentMinutes();
+    const reservations = rows.map(personFinderReservationShape).map(item => ({ ...item, status: 'APPROVED' }));
+    const timeline = classifyApprovedPersonReservations(reservations, { today, nowMinutes, canViewHistory, building, room: roomFilter });
+    const earlier = timeline.earlier.sort((a,b) => b.date.localeCompare(a.date) || b.startMinutes-a.startMinutes);
+    const current = timeline.current.sort((a,b) => a.startMinutes-b.startMinutes);
+    const later = timeline.later.sort((a,b) => a.date.localeCompare(b.date) || a.startMinutes-b.startMinutes);
+    let selected = null;
+    if (query) {
+      const selectedMinutes = clock ? Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5)) : null;
+      const matches = selectedMinutes == null
+        ? reservations.filter(item => item.date === query && (!building || item.building.trim().toLowerCase() === building.trim().toLowerCase()) && (!roomFilter || item.roomName.trim().toLowerCase() === roomFilter.trim().toLowerCase()))
+        : findApprovedPersonReservationsAt(reservations, query, selectedMinutes, { building, room: roomFilter });
+      selected = { date: query, time: clock || null, matches, conflict: matches.length > 1 };
+    }
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.json({
+      person: { id: Number(target.id), name: target.name, role: normalizeRole(target.role) },
+      permissions: { canViewHistory }, timeZone: ORGROOM_TIME_ZONE,
+      earlier: earlier.slice(0, 100), current, later: later.slice(0, 100), selected
+    });
+  } catch (error) {
+    console.error(`Person Finder detail failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to load this person\'s scheduled locations.' });
+  }
+});
 
 // Authenticated global search. Room availability is calculated with the same
 // segment builder used by /api/room-schedule, never inferred from facility rows.
@@ -2350,10 +2680,14 @@ app.get('/api/search',async(req,res)=>{
 
     let accountPeople=[];
     let accountEmails=new Set();
-    if(isAdmin){
+    if(isSuperAdminRole(user.role)){
       const rows=await dbQuery(`SELECT id,name,email,role,organization,department FROM users WHERE LOWER(name) LIKE LOWER(?) OR LOWER(email) LIKE LOWER(?) ORDER BY name,id LIMIT 6`,[peopleLike,peopleLike]);
       accountEmails=new Set(rows.map(row=>String(row.email||'').trim().toLowerCase()).filter(Boolean));
       accountPeople=rows.map(row=>({id:Number(row.id),type:'person',personKind:'account',title:String(row.name||'Unnamed user'),description:[row.organization,row.department].filter(Boolean).join(' · ')||'RÉROOM account',role:String(row.role||'').toUpperCase()}));
+    }else if(normalizeRole(user.role)==='ADMIN'){
+      const rows=await dbQuery(`SELECT id,name,email,role,organization,department FROM users WHERE UPPER(role)='TEACHER' AND (LOWER(name) LIKE LOWER(?) OR LOWER(email) LIKE LOWER(?)) ORDER BY name,id LIMIT 6`,[peopleLike,peopleLike]);
+      accountEmails=new Set(rows.map(row=>String(row.email||'').trim().toLowerCase()).filter(Boolean));
+      accountPeople=rows.map(row=>({id:Number(row.id),type:'person',personKind:'account',title:String(row.name||'Unnamed Teacher'),description:[row.organization,row.department].filter(Boolean).join(' · ')||'Teacher account',role:'TEACHER'}));
     }else{
       const rows=await dbQuery('SELECT id,name,role,organization,department FROM users WHERE id=? AND LOWER(name) LIKE LOWER(?) LIMIT 1',[user.id,peopleLike]);
       accountPeople=rows.map(row=>({id:Number(row.id),type:'person',personKind:'account',title:String(row.name||'Your profile'),description:'Your RÉROOM profile',role:String(row.role||'').toUpperCase()}));
@@ -2394,7 +2728,8 @@ app.get('/api/search',async(req,res)=>{
       {tab:'rooms',title:'Available Rooms',description:'Browse facilities and request a room',keywords:'available rooms currently available right now facilities classrooms laboratories'},
       {tab:'calendar',title:'Room Calendar',description:'View room schedules and reservation activity',keywords:'calendar schedule timetable'},
       {tab:'reservations',title:isAdmin?'Reservations':'My Reservations',description:'Track reservation requests and history',keywords:'reservations my reservations history bookings'},
-      ...(isAdmin?[{tab:'requests',title:'Admin Requests',description:'Review pending reservation requests',keywords:'admin requests approvals'},{tab:'room-usage',title:'Room Usage Check',description:'Review approved room usage',keywords:'room usage check'},{tab:'user-management',title:'User Management',description:'Manage Teacher and Admin accounts',keywords:'user management users accounts'}]:[]),
+      ...(normalizeRole(user.role)==='ADMIN'?[{tab:'requests',title:'Teacher Requests',description:'Review Teacher reservation requests',keywords:'teacher requests approvals'},{tab:'room-usage',title:'Room Usage Check',description:'Review approved room usage',keywords:'room usage check'}]:[]),
+      ...(isSuperAdminRole(user.role)?[{tab:'user-management',title:'Admin and Teacher Accounts',description:'Manage administrative and teacher accounts',keywords:'admin teacher accounts'},{tab:'schedule-maker',title:'Schedule Maker',description:'Manage weekly room schedules',keywords:'schedule maker weekly schedule'},{tab:'facility-management',title:'Facility Management',description:'Manage facilities and rooms',keywords:'facility management rooms'}]:[]),
       {tab:'profile',title:'Profile Settings',description:'Account details and preferences',keywords:'profile settings account'}
     ];
     const pageTerms=lowerQuery.split(/\s+/).filter(term=>!['in','the','for','and','please'].includes(term));
@@ -2407,7 +2742,7 @@ app.get('/api/search',async(req,res)=>{
   }
 });
 
-app.get('/api/room-schedule',async(req,res)=>{try{if(!await requireAuth(req,res))return;const facilityId=Number(req.query.facilityId);const date=String(req.query.date||'').trim();if(!Number.isInteger(facilityId)||facilityId<=0||!/^\d{4}-\d{2}-\d{2}$/.test(date))return res.status(400).json({message:'A valid facility and date are required.'});res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const weeklyRows=await dbQuery(`SELECT * FROM weekly_room_schedules WHERE facility_id=? AND is_active=1 AND day_of_week=DAYNAME(?) AND HOUR(start_time)<24 AND HOUR(end_time)<24 AND end_time>start_time AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY') AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%' AND (term_start IS NULL OR term_start<=?) AND (term_end IS NULL OR term_end>=?) ORDER BY start_time`,[facilityId,date,date,date]);const reservationRows=await dbQuery(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.reservation_date=? AND r.status IN ('PENDING','APPROVED') AND (r.facility_id=? OR (r.facility_id IS NULL AND r.room_name=(SELECT name FROM facilities WHERE id=? LIMIT 1) AND r.building=(SELECT building FROM facilities WHERE id=? LIMIT 1))) ORDER BY r.time_slot,r.id`,[date,facilityId,facilityId,facilityId]);const segments=buildRoomAvailabilitySegments(weeklyRows,reservationRows);res.json({date,facilityId,operatingStart:runtimeSystemSettings.reservationStartMinutes,operatingEnd:runtimeSystemSettings.reservationEndMinutes,segments,weekly:weeklyRows.map(mapWeekly),reservations:reservationRows.map(mapReservation)});}catch(e){res.status(500).json({message:'Unable to load the room schedule.'})}});
+app.get('/api/room-schedule',async(req,res)=>{try{if(!await requireAuth(req,res))return;const facilityId=Number(req.query.facilityId);const date=String(req.query.date||'').trim();if(!Number.isInteger(facilityId)||facilityId<=0||!/^\d{4}-\d{2}-\d{2}$/.test(date))return res.status(400).json({message:'A valid facility and date are required.'});const activeFacility=(await dbQuery('SELECT id FROM facilities WHERE id=? AND COALESCE(is_archived,0)=0',[facilityId]))[0];if(!activeFacility)return res.status(404).json({message:'This facility is not currently available.'});res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const weeklyRows=await dbQuery(`SELECT * FROM weekly_room_schedules WHERE facility_id=? AND is_active=1 AND day_of_week=DAYNAME(?) AND HOUR(start_time)<24 AND HOUR(end_time)<24 AND end_time>start_time AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY') AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%' AND (term_start IS NULL OR term_start<=?) AND (term_end IS NULL OR term_end>=?) ORDER BY start_time`,[facilityId,date,date,date]);const reservationRows=await dbQuery(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.reservation_date=? AND r.status IN ('PENDING','APPROVED') AND (r.facility_id=? OR (r.facility_id IS NULL AND r.room_name=(SELECT name FROM facilities WHERE id=? LIMIT 1) AND r.building=(SELECT building FROM facilities WHERE id=? LIMIT 1))) ORDER BY r.time_slot,r.id`,[date,facilityId,facilityId,facilityId]);const segments=buildRoomAvailabilitySegments(weeklyRows,reservationRows);res.json({date,facilityId,operatingStart:runtimeSystemSettings.reservationStartMinutes,operatingEnd:runtimeSystemSettings.reservationEndMinutes,segments,weekly:weeklyRows.map(mapWeekly),reservations:reservationRows.map(mapReservation)});}catch(e){res.status(500).json({message:'Unable to load the room schedule.'})}});
 
 app.post('/api/reservations', async (req, res) => {
   try {
@@ -2435,14 +2770,16 @@ app.post('/api/reservations', async (req, res) => {
     });
 
     const requesterRole = normalizeRole(user.role);
-    const autoApproved = requesterRole === 'SUPER_ADMIN';
+    const autoApproved = isSystemAutoApprovedReservation(requesterRole);
     const initialStatus = autoApproved ? 'APPROVED' : 'PENDING';
     const decisionSource = autoApproved ? 'SYSTEM_AUTO_APPROVAL' : 'AWAITING_APPROVAL';
     const isTeacherRequest = requesterRole === 'TEACHER';
     const duplicateConfirmationProvided = body.confirmDuplicateConflict === true;
     const lockKeys = [
       `${facilityId}|${body.date}`,
-      ...(isTeacherRequest ? [`requester:${user.id}|${body.date}`, `teacher-pending-limit:${user.id}`] : [])
+      `facility-schedule:${facilityId}`,
+      `requester:${user.id}|${body.date}`,
+      ...(isTeacherRequest ? [`teacher-pending-limit:${user.id}`] : [])
     ];
 
     const created = await withReservationLock(lockKeys, async connection => {
@@ -2467,6 +2804,10 @@ app.post('/api/reservations', async (req, res) => {
           );
         }
       }
+
+      await assertRequesterReservationRules({
+        userId:user.id, userEmail:user.email, facility, date:body.date, timeSlot:body.timeSlot, query
+      });
 
       const duplicateConflicts = isTeacherRequest
         ? await findRequesterReservationConflicts({
@@ -2574,6 +2915,7 @@ app.post('/api/reservations', async (req, res) => {
       created.dbId,
       autoApproved ? 'RESERVATION_APPROVED' : 'NEW_RESERVATION_REQUEST'
     );
+    publishSystemEvent('RESERVATION_CREATED', { facilityId:Number(created.facilityId) });
     res.status(201).json(created);
   } catch (error) {
     res.status(error.status || 409).json({
@@ -2740,6 +3082,10 @@ app.post('/api/reservations/:id/decision', async (req, res) => {
     const note = String(req.body.adminNotes || '').trim().slice(0, 2000);
     const current = (await dbQuery('SELECT * FROM reservations WHERE id=?', [id]))[0];
     if (!current) return res.status(404).json({ message: 'Reservation not found.' });
+    const requesterRole = normalizeRole(current.user_role);
+    if (!canReviewReservation(admin.role, requesterRole)) {
+      return res.status(403).json({ message: normalizeRole(admin.role) === 'SUPER_ADMIN' ? 'Super Admin is an oversight role and cannot make routine reservation decisions.' : requesterRole === 'SUPER_ADMIN' ? 'Super Admin reservations are automatically approved.' : 'Only regular Admins can review Teacher reservation requests.' });
+    }
     if (current.status !== 'PENDING') {
       return res.status(409).json({ message: 'This reservation request has already been reviewed.' });
     }
@@ -2758,17 +3104,9 @@ app.post('/api/reservations/:id/decision', async (req, res) => {
       return res.status(403).json({ message: 'You cannot approve your own reservation request.' });
     }
 
-    const requesterRole = normalizeRole(current.user_role);
-    if (requesterRole === 'SUPER_ADMIN') {
-      return res.status(403).json({ message: 'Super Admin reservations are automatically approved. Use the Super Admin override workflow only for an exceptional correction.' });
-    }
-    if (requesterRole === 'ADMIN' && !isSuperAdminRole(admin.role)) {
-      return res.status(403).json({ message: 'Only a Super Admin can approve or reject reservations submitted by a regular Admin.' });
-    }
-
     const facilityId = Number(current.facility_id) || null;
     const lockKey = `${facilityId || `${current.building}|${current.room_name}`}|${String(current.reservation_date).slice(0, 10)}`;
-    const updated = await withReservationLock(lockKey, async connection => {
+    const updated = await withReservationLock([lockKey, `facility-schedule:${facilityId}`, `requester:${current.user_id || current.user_email}|${String(current.reservation_date).slice(0,10)}`], async connection => {
       const query = async (sql, params = []) => {
         const [rows] = await connection.query(sql, params);
         return rows;
@@ -2789,11 +3127,8 @@ app.post('/api/reservations/:id/decision', async (req, res) => {
         throw Object.assign(new Error('You cannot approve your own reservation request.'), { status: 403 });
       }
       const lockedRequesterRole = normalizeRole(locked.user_role);
-      if (lockedRequesterRole === 'SUPER_ADMIN') {
-        throw Object.assign(new Error('Super Admin reservations use the automatic approval workflow.'), { status: 403 });
-      }
-      if (lockedRequesterRole === 'ADMIN' && !isSuperAdminRole(admin.role)) {
-        throw Object.assign(new Error('Only a Super Admin can review a regular Admin reservation.'), { status: 403 });
+      if (!canReviewReservation(admin.role, lockedRequesterRole)) {
+        throw Object.assign(new Error(normalizeRole(admin.role) === 'SUPER_ADMIN' ? 'Super Admin is an oversight role and cannot make routine reservation decisions.' : lockedRequesterRole === 'SUPER_ADMIN' ? 'Super Admin reservations use the automatic approval workflow.' : 'Only regular Admins can review Teacher reservation requests.'), { status:403 });
       }
       if (decision === 'APPROVED') {
         const approvalFacilityId = Number(locked.facility_id) || null;
@@ -2812,6 +3147,10 @@ app.post('/api/reservations/:id/decision', async (req, res) => {
           attendees: locked.attendees,
           purpose: locked.purpose
         });
+        await assertRequesterReservationRules({
+          userId:locked.user_id, userEmail:locked.user_email, facility:approvalFacility,
+          date:String(locked.reservation_date).slice(0,10), timeSlot:locked.time_slot, excludeId:id, query
+        });
         await assertNoConflict({
           facilityId: approvalFacilityId,
           roomName: locked.room_name,
@@ -2825,7 +3164,7 @@ app.post('/api/reservations/:id/decision', async (req, res) => {
         });
       }
 
-      const source = isSuperAdminRole(admin.role) ? 'SUPER_ADMIN_DECISION' : 'ADMIN_DECISION';
+      const source = 'ADMIN_DECISION';
       await query(
         'UPDATE reservations SET status=?,admin_notes=?,decision_by_user_id=?,decision_at=NOW(),decision_source=? WHERE id=?',
         [decision, note || (decision === 'APPROVED' ? 'Reservation approved.' : 'Reservation request rejected.'), admin.id, source, id]
@@ -2862,14 +3201,56 @@ app.post('/api/reservations/:id/decision', async (req, res) => {
     });
     if (!updated) return res.status(404).json({ message: 'Reservation not found.' });
     await notifyReservationEvent(updated.dbId, decision === 'APPROVED' ? 'RESERVATION_APPROVED' : 'RESERVATION_REJECTED');
+    publishSystemEvent(decision === 'APPROVED' ? 'RESERVATION_APPROVED' : 'RESERVATION_REJECTED', { facilityId:Number(updated.facilityId) });
     res.json(updated);
   } catch (error) {
     res.status(error.status || 409).json({ message: error.message || 'Unable to review reservation.' });
   }
 });
 
-app.put('/api/reservations/:id',async(req,res)=>{try{const user=await requireAuth(req,res);if(!user)return;const id=Number(String(req.params.id).replace(/^OR-/i,''));if(!Number.isInteger(id)||id<=0)return res.status(400).json({message:'Invalid reservation reference.'});const current=(await dbQuery('SELECT * FROM reservations WHERE id=?',[id]))[0];if(!current)return res.status(404).json({message:'Reservation not found.'});const isAdmin=isAdminRole(user.role);const requesterRole=normalizeRole(current.user_role);if(!isAdmin&&!userOwnsReservation(user,current))return res.status(403).json({message:'You are not allowed to modify this reservation.'});if(isAdmin&&!isSuperAdminRole(user.role)&&requesterRole!=='TEACHER'&&!userOwnsReservation(user,current))return res.status(403).json({message:'Regular Admins can manage Teacher reservations and their own requests only.'});if(isAdmin&&!isSuperAdminRole(user.role)&&requesterRole==='SUPER_ADMIN')return res.status(403).json({message:'Regular Admins cannot modify Super Admin reservations.'});const requestedStatus=normalizeStatus(req.body.status||current.status);if(isAdmin&&requestedStatus!==current.status)return res.status(403).json({message:'Use the reservation review action to approve or reject a pending request.'});if(!isAdmin&&(current.status!=='PENDING'||requestedStatus!=='PENDING'))return res.status(403).json({message:'Only your pending reservation requests can be edited.'});if(!isAdmin && (req.body.userId||req.body.userEmail||req.body.userName)) return res.status(403).json({message:'Reservation ownership cannot be changed.'});const b={...mapReservation(current),...req.body};const facilityId=Number(b.facilityId||current.facility_id)||null;const facility=facilityId?(await dbQuery('SELECT * FROM facilities WHERE id=? LIMIT 1',[facilityId]))[0]:null;validateReservationInput({facility,facilityId,roomName:b.roomName,building:b.building,date:b.date,timeSlot:b.timeSlot,attendees:b.attendees,purpose:b.purpose});const key=`${facilityId}|${b.date}`;const updated=await withReservationLock(key,async connection=>{const query=(sql,params=[])=>connection.query(sql,params).then(([rows])=>rows);if(requestedStatus==='PENDING'||requestedStatus==='APPROVED')await assertNoConflict({facilityId,roomName:facility.name,building:facility.building,date:b.date,timeSlot:b.timeSlot,excludeId:id,query});await query(`UPDATE reservations SET room_name=?,building=?,facility_id=?,reservation_date=?,time_slot=?,attendees=?,purpose=?,event_type=?,status=?,admin_notes=?,priority=? WHERE id=?`,[facility.name,facility.building,facility.id,b.date,b.timeSlot,Number(b.attendees),String(b.purpose||'').trim().slice(0,500),String(b.eventType||'').slice(0,100),requestedStatus,isAdmin?String(b.adminNotes||'').slice(0,2000):current.admin_notes||'',isAdmin&&Boolean(b.priority)?1:current.priority?1:0,id]);const rows=await query(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.id=?`,[id]);const mapped=mapReservation(rows[0]);await writeAuditEvent({actor:user,action:'RESERVATION_UPDATED',entityType:'RESERVATION',entityId:id,previousValues:{roomName:current.room_name,building:current.building,date:String(current.reservation_date).slice(0,10),timeSlot:current.time_slot,attendees:Number(current.attendees),purpose:current.purpose,eventType:current.event_type},newValues:{roomName:mapped.roomName,building:mapped.building,date:mapped.date,timeSlot:mapped.timeSlot,attendees:mapped.attendees,purpose:mapped.purpose,eventType:mapped.eventType}},query);return mapped;});if(!isAdmin && current.status==='PENDING' && (String(current.room_name)!==String(b.roomName)||String(current.building)!==String(b.building)||String(current.reservation_date).slice(0,10)!==String(b.date)||String(current.time_slot)!==String(b.timeSlot)||String(current.purpose)!==String(b.purpose||'')||String(current.event_type)!==String(b.eventType||'')||Number(current.attendees)!==Number(b.attendees)||Boolean(current.priority)!==Boolean(b.priority))) await notifyReservationEvent(updated.dbId,'RESERVATION_MODIFIED');res.json(updated);}catch(e){res.status(e.status||409).json({message:e.message||'Unable to update reservation.'})}});
-app.delete('/api/reservations/:id',async(req,res)=>{try{const user=await requireAuth(req,res);if(!user)return;const id=Number(String(req.params.id).replace(/^OR-/i,''));const current=(await dbQuery('SELECT * FROM reservations WHERE id=?',[id]))[0];if(!current)return res.status(404).json({message:'Reservation not found.'});const isAdmin=isAdminRole(user.role);const requesterRole=normalizeRole(current.user_role);if(!isAdmin&&!userOwnsReservation(user,current))return res.status(403).json({message:'You are not allowed to cancel this reservation.'});if(isAdmin&&!isSuperAdminRole(user.role)&&requesterRole!=='TEACHER'&&!userOwnsReservation(user,current))return res.status(403).json({message:'Regular Admins can cancel Teacher reservations and their own requests only.'});if(isSuperAdminRole(user.role)&&!userOwnsReservation(user,current))return res.status(403).json({message:'Use the Super Admin override workflow to cancel another user’s reservation with an auditable reason.'});if(current.status==='REJECTED'||current.status==='CANCELLED')return res.status(409).json({message:'This reservation is already closed.'});if(!isAdmin&& !['PENDING','APPROVED'].includes(current.status))return res.status(403).json({message:'Only your pending or approved reservation can be cancelled.'});await dbQuery("UPDATE reservations SET status='CANCELLED',decision_by_user_id=?,decision_at=NOW(),decision_source='REQUESTER_CANCELLATION',admin_notes=CASE WHEN admin_notes IS NULL OR admin_notes='' THEN 'Cancelled by requester.' ELSE admin_notes END WHERE id=?",[user.id,id]);await writeReservationDecisionHistory({reservationId:id,fromStatus:current.status,toStatus:'CANCELLED',actionType:'REQUESTER_CANCELLATION',actor:user,reason:'Cancelled through the existing reservation cancellation action.'});await writeAuditEvent({actor:user,action:'RESERVATION_CANCELLED',entityType:'RESERVATION',entityId:id,previousValues:{status:current.status},newValues:{status:'CANCELLED'}});await notifyReservationEvent(id,'RESERVATION_CANCELLED');const row=(await dbQuery(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.id=?`,[id]))[0];res.json(mapReservation(row));}catch(e){res.status(e.status||500).json({message:e.message||'Unable to cancel reservation.'})}});
+app.put('/api/reservations/:id',async(req,res)=>{try{const user=await requireAuth(req,res);if(!user)return;const id=Number(String(req.params.id).replace(/^OR-/i,''));if(!Number.isInteger(id)||id<=0)return res.status(400).json({message:'Invalid reservation reference.'});const current=(await dbQuery('SELECT * FROM reservations WHERE id=?',[id]))[0];if(!current)return res.status(404).json({message:'Reservation not found.'});const isAdmin=isAdminRole(user.role);const requesterRole=normalizeRole(current.user_role);if(!isAdmin&&!userOwnsReservation(user,current))return res.status(403).json({message:'You are not allowed to modify this reservation.'});if(isAdmin&&!isSuperAdminRole(user.role)&&requesterRole!=='TEACHER'&&!userOwnsReservation(user,current))return res.status(403).json({message:'Regular Admins can manage Teacher reservations and their own requests only.'});if(isAdmin&&!isSuperAdminRole(user.role)&&requesterRole==='SUPER_ADMIN')return res.status(403).json({message:'Regular Admins cannot modify Super Admin reservations.'});const requestedStatus=normalizeStatus(req.body.status||current.status);if(isAdmin&&requestedStatus!==current.status)return res.status(403).json({message:'Use the reservation review action to approve or reject a pending request.'});if(!isAdmin&&(current.status!=='PENDING'||requestedStatus!=='PENDING'))return res.status(403).json({message:'Only your pending reservation requests can be edited.'});if(!isAdmin && (req.body.userId||req.body.userEmail||req.body.userName)) return res.status(403).json({message:'Reservation ownership cannot be changed.'});const b={...mapReservation(current),...req.body};const facilityId=Number(b.facilityId||current.facility_id)||null;const facility=facilityId?(await dbQuery('SELECT * FROM facilities WHERE id=? LIMIT 1',[facilityId]))[0]:null;validateReservationInput({facility,facilityId,roomName:b.roomName,building:b.building,date:b.date,timeSlot:b.timeSlot,attendees:b.attendees,purpose:b.purpose});const key=`${facilityId}|${b.date}`;const updated=await withReservationLock([key,`facility-schedule:${facilityId}`,`requester:${current.user_id||current.user_email}|${b.date}`],async connection=>{const query=(sql,params=[])=>connection.query(sql,params).then(([rows])=>rows);if(requestedStatus==='PENDING'||requestedStatus==='APPROVED'){await assertRequesterReservationRules({userId:current.user_id,userEmail:current.user_email,facility,date:b.date,timeSlot:b.timeSlot,excludeId:id,query});await assertNoConflict({facilityId,roomName:facility.name,building:facility.building,date:b.date,timeSlot:b.timeSlot,excludeId:id,query});}await query(`UPDATE reservations SET room_name=?,building=?,facility_id=?,reservation_date=?,time_slot=?,attendees=?,purpose=?,event_type=?,status=?,admin_notes=?,priority=? WHERE id=?`,[facility.name,facility.building,facility.id,b.date,b.timeSlot,Number(b.attendees),String(b.purpose||'').trim().slice(0,500),String(b.eventType||'').slice(0,100),requestedStatus,isAdmin?String(b.adminNotes||'').slice(0,2000):current.admin_notes||'',isAdmin&&Boolean(b.priority)?1:current.priority?1:0,id]);const rows=await query(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.id=?`,[id]);const mapped=mapReservation(rows[0]);await writeAuditEvent({actor:user,action:'RESERVATION_UPDATED',entityType:'RESERVATION',entityId:id,previousValues:{roomName:current.room_name,building:current.building,date:String(current.reservation_date).slice(0,10),timeSlot:current.time_slot,attendees:Number(current.attendees),purpose:current.purpose,eventType:current.event_type},newValues:{roomName:mapped.roomName,building:mapped.building,date:mapped.date,timeSlot:mapped.timeSlot,attendees:mapped.attendees,purpose:mapped.purpose,eventType:mapped.eventType}},query);return mapped;});if(!isAdmin && current.status==='PENDING' && (String(current.room_name)!==String(b.roomName)||String(current.building)!==String(b.building)||String(current.reservation_date).slice(0,10)!==String(b.date)||String(current.time_slot)!==String(b.timeSlot)||String(current.purpose)!==String(b.purpose||'')||String(current.event_type)!==String(b.eventType||'')||Number(current.attendees)!==Number(b.attendees)||Boolean(current.priority)!==Boolean(b.priority))) await notifyReservationEvent(updated.dbId,'RESERVATION_MODIFIED');publishSystemEvent('RESERVATION_UPDATED',{facilityId:Number(updated.facilityId)});res.json(updated);}catch(e){res.status(e.status||409).json({message:e.message||'Unable to update reservation.'})}});
+app.delete('/api/reservations/:id', async (req, res) => {
+  try {
+    const user = await requireAuth(req, res);
+    if (!user) return;
+    const id = Number(String(req.params.id).replace(/^OR-/i, ''));
+    if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ message: 'Invalid reservation reference.' });
+    const current = (await dbQuery('SELECT * FROM reservations WHERE id=? LIMIT 1', [id]))[0];
+    if (!current) return res.status(404).json({ message: 'Reservation not found.' });
+
+    const facilityId = Number(current.facility_id) || null;
+    const date = String(current.reservation_date).slice(0, 10);
+    const lockKey = `${facilityId || `${current.building}|${current.room_name}`}|${date}`;
+    const cancelled = await withReservationLock([
+      lockKey,
+      `facility-schedule:${facilityId}`,
+      `requester:${current.user_id || current.user_email}|${date}`
+    ], async connection => {
+      const query = queryForConnection(connection);
+      const locked = (await query('SELECT * FROM reservations WHERE id=? FOR UPDATE', [id]))[0];
+      if (!locked) throw Object.assign(new Error('Reservation not found.'), { status:404 });
+      const isAdmin = isAdminRole(user.role);
+      const requesterRole = normalizeRole(locked.user_role);
+      if (!isAdmin && !userOwnsReservation(user, locked)) throw Object.assign(new Error('You are not allowed to cancel this reservation.'), { status:403 });
+      if (isAdmin && !isSuperAdminRole(user.role) && requesterRole !== 'TEACHER' && !userOwnsReservation(user, locked)) throw Object.assign(new Error('Regular Admins can cancel Teacher reservations and their own requests only.'), { status:403 });
+      if (isAdmin && !isSuperAdminRole(user.role) && requesterRole === 'SUPER_ADMIN') throw Object.assign(new Error('Regular Admins cannot cancel Super Admin reservations.'), { status:403 });
+      if (isSuperAdminRole(user.role) && !userOwnsReservation(user, locked)) throw Object.assign(new Error('Use the Super Admin override workflow to cancel another user’s reservation with an auditable reason.'), { status:403 });
+      if (['REJECTED', 'CANCELLED', 'EXPIRED'].includes(String(locked.status).toUpperCase())) throw Object.assign(new Error('This reservation is already closed.'), { status:409 });
+      if (!isAdmin && !['PENDING', 'APPROVED'].includes(String(locked.status).toUpperCase())) throw Object.assign(new Error('Only your pending or approved reservation can be cancelled.'), { status:403 });
+
+      await query("UPDATE reservations SET status='CANCELLED',decision_by_user_id=?,decision_at=UTC_TIMESTAMP(),decision_source='REQUESTER_CANCELLATION',admin_notes=CASE WHEN admin_notes IS NULL OR admin_notes='' THEN 'Cancelled by requester.' ELSE admin_notes END WHERE id=?", [user.id, id]);
+      await writeReservationDecisionHistory({ reservationId:id, fromStatus:locked.status, toStatus:'CANCELLED', actionType:'REQUESTER_CANCELLATION', actor:user, reason:'Cancelled through the existing reservation cancellation action.' }, query);
+      await writeAuditEvent({ actor:user, action:'RESERVATION_CANCELLED', entityType:'RESERVATION', entityId:id, previousValues:{ status:locked.status }, newValues:{ status:'CANCELLED' } }, query);
+      const rows = await query(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.id=?`, [id]);
+      return mapReservation(rows[0]);
+    });
+    await notifyReservationEvent(id, 'RESERVATION_CANCELLED');
+    publishSystemEvent('RESERVATION_CANCELLED', { facilityId });
+    res.json(cancelled);
+  } catch (error) {
+    res.status(error.status || 500).json({ message:error.message || 'Unable to cancel reservation.' });
+  }
+});
 
 async function retryFailedNotificationEmails(){
 if (!emailGatewayUrl || !emailGatewayKey) return;

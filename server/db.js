@@ -359,6 +359,14 @@ export async function ensureDatabase() {
     'TINYINT(1) NOT NULL DEFAULT 1 AFTER status'
   );
 
+  // Facility archiving is soft-delete only. Existing reservation and schedule
+  // history remains linked to the original facility row.
+  await addColumnIfMissing('facilities', 'is_archived', 'TINYINT(1) NOT NULL DEFAULT 0 AFTER schedule_configured');
+  await addColumnIfMissing('facilities', 'archived_at', 'DATETIME NULL AFTER is_archived');
+  await addColumnIfMissing('facilities', 'archived_by_user_id', 'INT NULL AFTER archived_at');
+  await addColumnIfMissing('facilities', 'archive_reason', "VARCHAR(2000) NOT NULL DEFAULT '' AFTER archived_by_user_id");
+  await addColumnIfMissing('facilities', 'archived_previous_status', "VARCHAR(40) NULL AFTER archive_reason");
+
   await addColumnIfMissing(
     'verification_codes',
     'attempts',

@@ -9,7 +9,7 @@ const SECTIONS = [
   ['overview', 'Overview', BarChart3],
   ['settings', 'Global settings', Settings2],
   ['facilities', 'Facilities', Building2],
-  ['schedules', 'Weekly schedules', CalendarDays],
+  ['schedules', 'Schedule Maker', CalendarDays],
   ['audit', 'Audit log', FileText]
 ];
 
@@ -56,8 +56,8 @@ function Metric({ label, value, detail, icon: Icon }) {
   </article>;
 }
 
-export default function SuperAdminConsole({ api }) {
-  const [section, setSection] = useState('overview');
+export default function SuperAdminConsole({ api, initialSection = 'overview' }) {
+  const [section, setSection] = useState(initialSection);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -72,6 +72,7 @@ export default function SuperAdminConsole({ api }) {
   const [selectedFacility, setSelectedFacility] = useState(null);
   const [facilityForm, setFacilityForm] = useState(null);
   const [facilityReason, setFacilityReason] = useState('');
+  const [creatingFacility, setCreatingFacility] = useState(false);
   const [scheduleForm, setScheduleForm] = useState({
     facilityId: '', dayOfWeek: 'Monday', startTime: '07:00', endTime: '08:00',
     activityName: '', courseCode: '', courseTitle: '', program: '', yearBlock: '',
@@ -81,6 +82,8 @@ export default function SuperAdminConsole({ api }) {
   const [editingScheduleId, setEditingScheduleId] = useState(null);
   const [settingsForm, setSettingsForm] = useState(null);
 
+  useEffect(() => { setSection(initialSection); }, [initialSection]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -89,7 +92,7 @@ export default function SuperAdminConsole({ api }) {
         api('/api/super-admin/reports'),
         api('/api/super-admin/settings'),
         api('/api/super-admin/audit-logs?limit=100'),
-        api('/api/facilities'),
+        api('/api/super-admin/facilities'),
         api('/api/super-admin/weekly-schedules')
       ]);
       setReports(reportData);
@@ -155,6 +158,9 @@ export default function SuperAdminConsole({ api }) {
   };
 
   const openFacility = facility => {
+    if (facility.isArchived) { setError('Restore this facility before editing its official details.'); return; }
+    setError('');
+    setCreatingFacility(false);
     setSelectedFacility(facility.id);
     setFacilityForm({
       name: facility.name || '', building: facility.building || '', buildingCode: facility.buildingCode || '',
@@ -166,30 +172,58 @@ export default function SuperAdminConsole({ api }) {
     setFacilityReason('');
   };
 
+  const startNewFacility = () => {
+    setCreatingFacility(true); setSelectedFacility(null); setFacilityReason('');
+    setFacilityForm({ name:'', building:'', buildingCode:'', floor:'', locationDescription:'', type:'Classroom', description:'', capacity:55, status:'AVAILABLE', imageUrl:'', amenities:'' });
+  };
+
   const saveFacility = async event => {
     event.preventDefault();
-    if (!selectedFacility || String(facilityReason).trim().length < 5) {
-      setError('Select a facility and provide a reason of at least five characters.');
+    if (String(facilityReason).trim().length < 5) {
+      setError('Provide a reason of at least five characters.');
       return;
     }
     setSaving(true); setError(''); setNotice('');
     try {
-      await api(`/api/super-admin/facilities/${selectedFacility}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ ...facilityForm, capacity: String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 55 : facilityForm.capacity, amenities: String(facilityForm.amenities || '').split(',').map(x => x.trim()).filter(Boolean), reason: facilityReason })
-      });
-      setNotice('Facility details updated. The original facility record was preserved.');
-      setSelectedFacility(null); setFacilityForm(null);
+      const payload = { ...facilityForm, capacity: String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 55 : facilityForm.capacity, amenities: String(facilityForm.amenities || '').split(',').map(x => x.trim()).filter(Boolean), reason: facilityReason };
+      if (creatingFacility) await api('/api/super-admin/facilities', { method:'POST', body:JSON.stringify(payload) });
+      else await api(`/api/super-admin/facilities/${selectedFacility}`, { method:'PATCH', body:JSON.stringify(payload) });
+      setNotice(creatingFacility ? 'Facility created and saved to the database.' : 'Facility details updated. The original facility record was preserved.');
+      setSelectedFacility(null); setFacilityForm(null); setCreatingFacility(false);
       await load();
     } catch (e) { setError(e.message || 'Unable to update facility.'); }
     finally { setSaving(false); }
+  };
+
+  const archiveFacility = async facility => {
+    const reason = window.prompt(`Reason for archiving “${facility.name}” (minimum 5 characters):`);
+    if (!reason || reason.trim().length < 5) return;
+    try {
+      await api(`/api/super-admin/facilities/${facility.id}/archive`, { method:'POST', body:JSON.stringify({ reason }) });
+      setNotice('Facility archived. Existing reservations and schedules were preserved.'); await load();
+    } catch (e) {
+      const affected = e.data?.affectedReservations || [];
+      if (e.status === 409 && affected.length) {
+        const summary = affected.map(r => `${r.id} · ${r.userName || r.userEmail || 'User'} · ${r.date} ${r.timeSlot} · ${r.status}`).join('\n');
+        if (!window.confirm(`${e.message}\n\nAffected reservations:\n${summary}\n\nContinue archiving? Existing reservations will NOT be cancelled.`)) return;
+        try { await api(`/api/super-admin/facilities/${facility.id}/archive`, { method:'POST', body:JSON.stringify({ reason, confirmAffected:true }) }); setNotice('Facility archived after reviewing affected reservations. No reservation was cancelled.'); await load(); }
+        catch (retryError) { setError(retryError.message || 'Unable to archive facility.'); }
+      } else setError(e.message || 'Unable to archive facility.');
+    }
+  };
+
+  const restoreFacility = async facility => {
+    const reason = window.prompt(`Reason for restoring “${facility.name}” (minimum 5 characters):`);
+    if (!reason || reason.trim().length < 5) return;
+    try { await api(`/api/super-admin/facilities/${facility.id}/restore`, { method:'POST', body:JSON.stringify({reason}) }); setNotice('Facility restored.'); await load(); }
+    catch(e) { setError(e.message || 'Unable to restore facility.'); }
   };
 
   const resetScheduleForm = () => {
     setEditingScheduleId(null);
     setScheduleReason('');
     setScheduleForm({
-      facilityId: facilities[0]?.id ? String(facilities[0].id) : '', dayOfWeek: 'Monday',
+      facilityId: facilities.find(f => !f.isArchived)?.id ? String(facilities.find(f => !f.isArchived).id) : '', dayOfWeek: 'Monday',
       startTime: '07:00', endTime: '08:00', activityName: '', courseCode: '', courseTitle: '',
       program: '', yearBlock: '', instructor: '', termStart: '', termEnd: '', termDatesText: '', isActive: true
     });
@@ -216,10 +250,17 @@ export default function SuperAdminConsole({ api }) {
     setSaving(true); setError(''); setNotice('');
     try {
       const payload = { ...scheduleForm, facilityId: Number(scheduleForm.facilityId), reason: scheduleReason };
-      await api(editingScheduleId ? `/api/super-admin/weekly-schedules/${editingScheduleId}` : '/api/super-admin/weekly-schedules', {
-        method: editingScheduleId ? 'PATCH' : 'POST', body: JSON.stringify(payload)
-      });
-      setNotice(editingScheduleId ? 'Weekly schedule updated and audit recorded.' : 'Weekly schedule added and audit recorded.');
+      const endpoint = editingScheduleId ? `/api/super-admin/weekly-schedules/${editingScheduleId}` : '/api/super-admin/weekly-schedules';
+      try {
+        await api(endpoint, { method: editingScheduleId ? 'PATCH' : 'POST', body: JSON.stringify(payload) });
+      } catch (firstError) {
+        const affected = firstError.data?.affectedReservations || [];
+        if (firstError.status !== 409 || !affected.length) throw firstError;
+        const summary = affected.map(r => `${r.id} · ${r.userName || r.userEmail || 'User'} · ${r.date} ${r.timeSlot} · ${r.status}`).join('\n');
+        if (!window.confirm(`${firstError.message}\n\nAffected reservations:\n${summary}\n\nContinue saving this schedule? Existing reservations will NOT be cancelled.`)) { setSaving(false); return; }
+        await api(endpoint, { method: editingScheduleId ? 'PATCH' : 'POST', body: JSON.stringify({ ...payload, confirmAffected:true }) });
+      }
+      setNotice(editingScheduleId ? 'Weekly schedule updated. Affected users were notified; reservations were preserved.' : 'Weekly schedule added. Affected users were notified; reservations were preserved.');
       resetScheduleForm();
       await load();
     } catch (e) { setError(e.message || 'Unable to save weekly schedule.'); }
@@ -243,8 +284,8 @@ export default function SuperAdminConsole({ api }) {
     <div className="page-heading sa-page-heading" data-guide-target="system-oversight-heading">
       <div>
         <span className="eyebrow">SUPER ADMIN AUTHORITY</span>
-        <h2>System oversight</h2>
-        <p>Global controls, facility and schedule authority, reporting, and complete administrative activity.</p>
+        <h2>System and Facility Management</h2>
+        <p>Manage official facilities, create weekly schedules, configure system settings, and review audit activity.</p>
       </div>
       <button type="button" className="outline-btn" onClick={load} disabled={loading || saving}><RefreshCw size={16}/> Refresh</button>
     </div>
@@ -309,14 +350,14 @@ export default function SuperAdminConsole({ api }) {
 
     {!loading && section === 'facilities' && <div className="sa-two-col sa-facility-layout">
       <section className="panel sa-panel">
-        <div className="panel-head"><div><h3>Facilities</h3><p>Select a room or space to manage its details.</p></div><Building2 size={18}/></div>
+        <div className="panel-head"><div><h3>Facilities</h3><p>Manage active and archived campus facilities.</p></div><button type="button" className="primary-btn" onClick={startNewFacility}>+ Add facility</button></div>
         <div className="sa-facility-list">
-          {facilities.map(facility => <button type="button" key={facility.id} className={selectedFacility === facility.id ? 'active' : ''} onClick={() => openFacility(facility)}><span><b>{facility.name}</b><small>{facility.building}</small></span><small>{facility.status}</small></button>)}
+          {facilities.map(facility => <div className="sa-facility-list-row" key={facility.id}><button type="button" className={selectedFacility === facility.id ? 'active' : ''} onClick={() => openFacility(facility)}><span><b>{facility.name}</b><small>{facility.building}</small></span><small>{facility.isArchived ? 'ARCHIVED' : facility.status}</small></button>{facility.isArchived ? <button type="button" className="outline-btn sa-small-btn" onClick={() => restoreFacility(facility)}>Restore</button> : <button type="button" className="outline-btn sa-small-btn" onClick={() => archiveFacility(facility)}>Archive</button>}</div>)}
         </div>
       </section>
       <section className="panel sa-panel">
-        <div className="panel-head"><div><h3>Edit facility</h3><p>Existing record only. Changes are audited.</p></div><PencilFallback/></div>
-        {!facilityForm ? <p className="sa-empty">Select a facility from the list.</p> : <form onSubmit={saveFacility} className="sa-form-grid">
+        <div className="panel-head"><div><h3>{creatingFacility ? 'Create facility' : 'Edit facility'}</h3><p>Official facility changes are saved to the database and audited.</p></div><PencilFallback/></div>
+        {!facilityForm ? <p className="sa-empty">Select a facility or choose Add facility.</p> : <form onSubmit={saveFacility} className="sa-form-grid">
           <label>Room / facility name<input required value={facilityForm.name} onChange={e => setFacilityForm(v => ({ ...v, name: e.target.value }))}/></label>
           <label>Building<input required value={facilityForm.building} onChange={e => setFacilityForm(v => ({ ...v, building: e.target.value }))}/></label>
           <label>Building code<input required value={facilityForm.buildingCode} onChange={e => setFacilityForm(v => ({ ...v, buildingCode: e.target.value }))}/></label>
@@ -341,7 +382,7 @@ export default function SuperAdminConsole({ api }) {
           <label className="sa-form-wide">Description<textarea value={facilityForm.description} onChange={e => setFacilityForm(v => ({ ...v, description: e.target.value }))}/></label>
           <label className="sa-form-wide">Amenities, comma-separated<input value={facilityForm.amenities} onChange={e => setFacilityForm(v => ({ ...v, amenities: e.target.value }))}/></label>
           <label className="sa-form-wide">Reason for change<textarea required minLength="5" value={facilityReason} onChange={e => setFacilityReason(e.target.value)} placeholder="Required for the facility audit record."/></label>
-          <div className="sa-form-actions sa-form-wide"><button className="primary-btn" disabled={saving}><Save size={16}/>Save facility</button></div>
+          <div className="sa-form-actions sa-form-wide"><button className="primary-btn" disabled={saving}><Save size={16}/>{creatingFacility ? 'Create facility' : 'Save facility'}</button><button type="button" className="outline-btn" disabled={saving} onClick={() => {setSelectedFacility(null);setFacilityForm(null);setCreatingFacility(false);}}>Cancel</button></div>
         </form>}
       </section>
     </div>}
@@ -350,7 +391,7 @@ export default function SuperAdminConsole({ api }) {
       <section className="panel sa-panel">
         <div className="panel-head"><div><h3>{editingScheduleId ? `Edit schedule #${editingScheduleId}` : 'Add weekly schedule'}</h3><p>Only Super Admin can change global room schedules. Existing entries are preserved.</p></div><CalendarDays size={18}/></div>
         <form onSubmit={saveSchedule} className="sa-form-grid">
-          <label>Facility<select required value={scheduleForm.facilityId} onChange={e => setScheduleForm(v => ({ ...v, facilityId: e.target.value }))}><option value="">Select a facility</option>{facilities.map(f => <option key={f.id} value={f.id}>{f.building} — {f.name}</option>)}</select></label>
+          <label>Facility<select required value={scheduleForm.facilityId} onChange={e => setScheduleForm(v => ({ ...v, facilityId: e.target.value }))}><option value="">Select a facility</option>{facilities.filter(f => !f.isArchived).map(f => <option key={f.id} value={f.id}>{f.building} — {f.name}</option>)}</select></label>
           <label>Day<select value={scheduleForm.dayOfWeek} onChange={e => setScheduleForm(v => ({ ...v, dayOfWeek: e.target.value }))}>{['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'].map(day => <option key={day}>{day}</option>)}</select></label>
           <label>Start time<input type="time" required value={scheduleForm.startTime} onChange={e => setScheduleForm(v => ({ ...v, startTime: e.target.value }))}/></label>
           <label>End time<input type="time" required value={scheduleForm.endTime} onChange={e => setScheduleForm(v => ({ ...v, endTime: e.target.value }))}/></label>

@@ -1,5 +1,5 @@
 {
-  "name": "orgroom",
+  "name": "reroom",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -9,7 +9,8 @@
     "bootstrap:super-admin": "node scripts/bootstrap-super-admin.js",
     "frontend": "vite --host 0.0.0.0 --open",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^4.3.4",

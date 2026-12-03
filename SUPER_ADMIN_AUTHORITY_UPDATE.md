@@ -1,15 +1,18 @@
 # RÉROOM — Super Admin Authority Update
 
-This update keeps the existing React/Vite/Express/MySQL application and adds role-aware reservation approval, automatic Super Admin reservation approval, privileged decision overrides, audit/decision history, global settings, and a Super Admin system-oversight page.
+This update keeps the existing React/Vite/Express/MySQL application and separates the Super Admin system/facility workspace from the regular Admin reservation-operations workspace. Routine reservation decisions are restricted to regular Admins reviewing Teacher requests.
 
 ## Role policy
 
-- Teacher reservations are submitted as `PENDING`; Admin or Super Admin may approve/reject them.
-- Regular Admin reservations are submitted as `PENDING`; only Super Admin may approve/reject them.
-- Super Admin reservations become `APPROVED` with `decision_source = SYSTEM_AUTO_APPROVAL` only after the existing room, date, time-window, capacity, weekly-schedule and overlap validation succeeds.
+- Teacher reservations are submitted as `PENDING`; only a regular Admin can approve/reject Teacher requests through the standard decision API.
+- Regular Admin reservations are system-approved after the existing room, date, time-window, capacity, weekly-schedule and overlap validation succeeds. They do not enter a Super Admin approval queue.
+- Super Admin reservations remain system-approved after the same existing validation checks.
+- Super Admin can inspect reservation records in read-only mode. The standard decision API returns `403` for Super Admin actors, including attempts to decide Teacher or Admin reservations.
+- The separate audited Super Admin override API remains an exceptional correction path; it is not shown as a routine reservation action in the Super Admin workspace.
 - A requester cannot approve their own request.
 - Normal account creation still permits Teacher and normal Admin only; creation of another Super Admin remains unavailable through User Management.
-- Regular Admin account management is Teacher-only. Super Admin can manage Teacher and normal Admin accounts. Super Admin accounts remain protected from routine edit/deactivation routes, which is stricter than only protecting the final active Super Admin.
+- Regular Admin account management is Teacher-only. Super Admin can manage Teacher and normal Admin accounts. Super Admin accounts remain protected from routine edit/deactivation routes.
+- This source archive contains account creation/management permissions but no separate account-role request/approval endpoint or UI. The requested Teacher→Admin and Admin→Super Admin role-request approval hierarchy therefore cannot be verified from this source; no new role-request workflow was invented.
 
 ## New Super Admin page
 
@@ -20,7 +23,7 @@ The authenticated Super Admin receives a **System oversight** navigation item. I
 - Existing facility details, capacity, status, description, amenities and image URL editing.
 - Weekly schedule create/update/soft-deactivate actions with required reasons and overlapping-schedule checks.
 - Paginated read-only audit log.
-- Per-reservation decision history from the Requests page.
+- Paginated read-only audit log and system activity oversight.
 
 Facility deletion is intentionally not offered. Weekly schedule removal is a soft deactivation (`is_active=0`) so the source record is preserved.
 

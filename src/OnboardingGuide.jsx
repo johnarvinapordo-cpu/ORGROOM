@@ -39,14 +39,14 @@ export const PAGE_GUIDES_BY_ROLE = {
   admin: [
     guide('dashboard', 'home', 'Admin Dashboard', 'Review operational activity and important updates.', [
       step('[data-guide-target="dashboard-overview"]', 'Operations overview', 'Review reservation activity and campus operations from this dashboard.'),
-      step('[data-guide-target="nav-home"]', 'Administrative navigation', 'Use these links to open Requests, Reservations, Facilities, Calendar, and other permitted work areas.'),
+      step('[data-guide-target="nav-home"]', 'Administrative navigation', 'Use these links to open Teacher Requests, Reservations, Room Availability, Calendar, and other permitted work areas.'),
       step('[data-guide-target="notifications-button"]', 'Notifications', 'Open this bell for reservation decisions and important system updates.'),
       step('[data-guide-target="messaging-launcher"]', 'Messages', 'Use Messages to communicate with Teachers through RÉROOM.')
     ]),
     guide('pending-requests', 'requests', 'Pending Requests', 'Review Teacher reservation requests.', [
       step('[data-guide-target="request-review-heading"]', 'Reservation requests', 'This is your review area. Check the requester, room, date, time, and purpose before deciding.'),
       step('[data-guide-target="request-review-queue"]', 'Filter the request queue', 'Switch between Pending, Approved, Rejected, Cancelled, and All requests.'),
-      step('[data-guide-target="request-review-queue"]', 'Your approval authority', 'You may approve or reject Teacher requests. Requests submitted by regular Admins require Super Admin approval; you cannot approve those or your own request.')
+      step('[data-guide-target="request-review-queue"]', 'Your approval authority', 'You may approve or reject Teacher requests. This queue is limited to Teacher reservations. Admin reservation records are handled separately from the Teacher approval queue.')
     ]),
     guide('reservations', 'reservations', 'Reservations', 'Search and review reservation records.', [
       step('[data-guide-target="reservations-heading"]', 'Reservation records', 'Review reservation details and their current status.'),
@@ -77,16 +77,11 @@ export const PAGE_GUIDES_BY_ROLE = {
     ])
   ],
   super_admin: [
-    guide('dashboard', 'home', 'Super Admin Dashboard', 'Review system activity and important updates.', [
+    guide('dashboard', 'home', 'Super Admin Dashboard', 'Manage system and facility operations.', [
       step('[data-guide-target="dashboard-overview"]', 'System overview', 'Start here to review the current operational picture.'),
-      step('[data-guide-target="nav-home"]', 'Super Admin navigation', 'Open the operational sections or the separate System oversight console.'),
+      step('[data-guide-target="nav-home"]', 'Super Admin navigation', 'Use the dedicated System and Facility Management sidebar, including the Schedule Maker.'),
       step('[data-guide-target="notifications-button"]', 'Notifications', 'Check reservation decisions and important system updates.'),
       step('[data-guide-target="messaging-launcher"]', 'Messages', 'Use the existing messaging feature to communicate with users.')
-    ]),
-    guide('pending-requests', 'requests', 'Pending Requests', 'Review Teacher and regular Admin reservations.', [
-      step('[data-guide-target="request-review-heading"]', 'Reservation review', 'Inspect the requester, room, date, time, and purpose before deciding.'),
-      step('[data-guide-target="request-review-queue"]', 'Filter the queue', 'Switch between Pending, Approved, Rejected, Cancelled, and All requests.'),
-      step('[data-guide-target="request-review-queue"]', 'Approval hierarchy', 'Teacher requests can be handled by Admin or Super Admin. Regular Admin requests require Super Admin approval. Your own valid reservations are automatically approved after conflict checks.')
     ]),
     guide('reservations', 'reservations', 'Reservations', 'Inspect reservation records and history.', [
       step('[data-guide-target="reservations-heading"]', 'Reservation records', 'Review reservation details and their current status.'),
@@ -95,27 +90,22 @@ export const PAGE_GUIDES_BY_ROLE = {
     guide('facilities', 'rooms', 'Facilities', 'Browse rooms and review availability.', [
       step('[data-guide-target="rooms-heading"]', 'Facilities and rooms', 'Browse the registered campus buildings and rooms.'),
       step('[data-guide-target="rooms-search"]', 'Search facilities', 'Find a building or room by name.'),
-      step('[data-guide-target="rooms-building-picker"]', 'Open a building', 'Select a building to inspect the rooms and their availability. Global facility editing is in System oversight.')
+      step('[data-guide-target="rooms-building-picker"]', 'Open a building', 'Select a building to inspect the rooms and their availability. Facility editing is directly available from the Super Admin sidebar.')
     ]),
     guide('calendar', 'calendar', 'Room Calendar', 'Review the campus room schedule.', [
       step('[data-guide-target="calendar-heading"]', 'Room calendar', 'Review schedules and reservation activity by date.'),
       step('[data-guide-target="calendar-month"]', 'Choose a date', 'Move between months and select a date to inspect availability.')
-    ]),
-    guide('room-usage', 'room-usage', 'Room Usage Check', 'Review approved room usage.', [
-      step('[data-guide-target="room-usage-heading"]', 'Usage overview', 'Review approved reservations and their usage-check status.'),
-      step('[data-guide-target="room-usage-datebar"]', 'Select a date', 'Choose the date whose approved room reservations you want to inspect.'),
-      step('[data-guide-target="room-usage-toolbar"]', 'Filter records', 'Search by room or requester and filter by building or status.')
     ]),
     guide('user-management', 'user-management', 'User Management', 'Manage Teacher and normal Admin accounts.', [
       step('[data-guide-target="user-management-heading"]', 'Account oversight', 'Manage Teacher and normal Admin accounts. Ordinary account creation cannot create another Super Admin.'),
       step('[data-guide-target="user-management-create"]', 'Create an account', 'Choose Teacher or normal Admin, then enter the account details. The existing account-capacity limit still applies.'),
       step('[data-guide-target="user-management-list"]', 'Manage existing accounts', 'Search, edit, deactivate, and restore eligible accounts. The last active Super Admin is protected.')
     ]),
-    guide('system-oversight', 'system-oversight', 'System Oversight', 'Use the Super Admin-only global console.', [
-      step('[data-guide-target="system-oversight-heading"]', 'System oversight', 'This console contains system reports, facility and schedule authority, global settings, and audit history.'),
+    guide('system-oversight', 'facility-management', 'System and Facility Management', 'Use the Super Admin-only global management console.', [
+      step('[data-guide-target="system-oversight-heading"]', 'System and facility management', 'This console contains system reports, facility and schedule authority, global settings, and audit history.'),
       step('[data-guide-target="sa-tab-overview"]', 'Overview and reports', 'The Overview uses live database records for account, reservation, and facility statistics.'),
       step('[data-guide-target="sa-tab-facilities"]', 'Facility management', 'Review and edit existing facility details, capacity, status, and images.'),
-      step('[data-guide-target="sa-tab-schedules"]', 'Weekly schedules', 'Manage global weekly schedule entries while preserving the schedule history.'),
+      step('[data-guide-target="sa-tab-schedules"]', 'Schedule Maker', 'Manage global weekly schedule entries while preserving the schedule history.'),
       step('[data-guide-target="sa-tab-settings"]', 'Global settings', 'Manage protected account-capacity and reservation-window settings.'),
       step('[data-guide-target="sa-tab-audit"]', 'Audit history', 'Review recorded administrative actions, actors, affected records, reasons, and timestamps.')
     ]),

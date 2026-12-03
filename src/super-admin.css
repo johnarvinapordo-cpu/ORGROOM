@@ -99,3 +99,32 @@ html.dark-mode .role-identity-teacher .role-identity-icon,.app-shell.dark-mode .
 .sa-history-list article small{display:block;line-height:1.5}
 .sa-history-list article time{display:block;margin-top:6px}
 .sa-load-more{display:flex;justify-content:center;padding-top:14px}
+.sa-facility-list-row{display:flex;align-items:center;gap:7px;border-bottom:1px solid var(--line);padding:4px 0}
+.sa-facility-list-row>button:first-child{flex:1;min-width:0;border-bottom:0}
+.sa-facility-list-row>.sa-small-btn{flex:0 0 auto;min-height:30px;padding:5px 9px}
+
+/* Separate Super Admin navigation and workspace emphasis without changing
+   the shared ORGROOM visual system. */
+.super-admin-sidebar .side-label {
+  color: var(--text-muted, #718096);
+  letter-spacing: .08em;
+}
+.super-admin-sidebar .super-admin-side-summary {
+  border-color: rgba(190, 145, 48, .24);
+}
+.super-admin-dashboard .sa-dashboard-welcome .admin-welcome-copy h2 {
+  max-width: 760px;
+}
+.super-admin-dashboard .sa-dashboard-stat-grid .admin-stat-card {
+  width: 100%;
+  border: 1px solid var(--border, rgba(120, 140, 170, .2));
+  color: inherit;
+  font: inherit;
+  text-align: left;
+}
+.super-admin-dashboard .sa-dashboard-stat-grid button.admin-stat-card {
+  cursor: pointer;
+}
+.super-admin-dashboard .sa-dashboard-stat-grid button.admin-stat-card:hover {
+  transform: translateY(-2px);
+}

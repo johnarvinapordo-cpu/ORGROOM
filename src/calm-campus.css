@@ -2796,7 +2796,10 @@ html:not(.dark-mode) .app-shell .workspace {
 /* Keep long identifiers and user-entered text inside their own surfaces. */
 .app-shell :where(.panel, .card, .request-card, .admin-panel, .sa-panel,
   .notification-item-copy, .role-identity-copy, .room-body, .row-main) {
-  overflow-wrap: anywhere;
+  /* `anywhere` shrinks min-content to one character, which made badges,
+     buttons, table headers and overlay labels collapse into vertical
+     one-letter-per-line text. `break-word` still contains long strings. */
+  overflow-wrap: break-word;
 }
 
 /* Theme-aware surfaces for components that previously used literal white. */
@@ -4399,32 +4402,125 @@ html:not(.dark-mode) .app-shell .reference-action.secondary {
   min-width: 95px;
   justify-content: center;
 }
-/* Requester's other active reservations */
-.reroom-requester-activity {
-  margin-top: 12px;
-  padding: 12px 14px;
-  border: 1px solid #d7e3f3;
-  border-radius: 10px;
-  background: #f4f7fc;
-  color: #263b59;
-  font-size: 13px;
-  line-height: 1.6;
+
+
+
+/* ============================================================
+   UI PLACEMENT POLISH
+   ============================================================ */
+
+/* Never let short UI labels collapse or split mid-word. */
+.app-shell :where(.status, .status-badge, button, th, .eyebrow, .tab-btn, label) {
+  overflow-wrap: normal;
+  word-break: normal;
+}
+.app-shell :where(.status, .status-badge, .primary-btn, .outline-btn, .danger-btn, .approve-btn, .reject-btn, .text-btn, .today-btn) {
+  white-space: nowrap;
 }
 
-.reroom-requester-activity > div {
-  margin-bottom: 6px;
+/* Photo placeholder pill: one line, truncated, never split letter by letter. */
+.room-photo-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  overflow-wrap: normal;
+  word-break: normal;
 }
 
-.reroom-requester-activity span {
-  color: #64748b;
+/* Reservation cards: date and time wrap as whole units. */
+.upcoming-main small,
+.reservation-history-main small {
+  flex-wrap: wrap;
+  column-gap: 5px;
+  row-gap: 3px;
+  line-height: 1.35;
+}
+.upcoming-card-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  min-width: 0;
 }
 
-.reroom-requester-activity ul {
-  margin: 6px 0 0;
-  padding-left: 20px;
+@media (max-width: 700px) {
+  .upcoming-reservation-card {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: start;
+  }
+  .upcoming-reservation-card > .upcoming-card-right {
+    grid-column: 1 / -1;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .upcoming-reservation-card > .chev {
+    grid-column: 3;
+    grid-row: 1;
+    align-self: center;
+  }
 }
 
-.reroom-requester-activity li {
-  margin: 4px 0;
-  overflow-wrap: anywhere;
+/* Four status cards: avoid an orphaned fourth card on its own row. */
+.reservation-status-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 900px) {
+  .reservation-status-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+@media (max-width: 340px) {
+  .reservation-status-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Reservation filters: stack on phones so the search placeholder is not clipped. */
+@media (max-width: 480px) {
+  .reservation-filters { flex-direction: column; align-items: stretch; }
+  .reservation-filters > * { min-width: 0; width: 100%; flex: 0 0 auto; }
+}
+
+/* Topbar search scales with the viewport so its placeholder is readable. */
+@media (min-width: 761px) {
+  .app-shell .topbar .global-search {
+    flex: 0 0 clamp(196px, 26vw, 340px);
+    width: clamp(196px, 26vw, 340px);
+    min-width: 196px;
+    max-width: 340px;
+  }
+}
+
+/* Sidebar brand subtitle: truncate cleanly instead of hard-clipping. */
+.app-shell .sidebar .brand-copy b,
+.app-shell .sidebar .brand-copy span {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Calendar: short weekday labels on small screens, tidy month controls. */
+.monthly-calendar-weekdays .weekday-short { display: none; }
+@media (max-width: 650px) {
+  .app-shell .monthly-calendar-weekdays .weekday-full { display: none; }
+  .app-shell .monthly-calendar-weekdays .weekday-short { display: inline; }
+  .app-shell .monthly-calendar-weekdays > div { font-size: 10px; letter-spacing: .02em; padding: 8px 1px; }
+
+  .app-shell .monthly-calendar-header {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+  }
+  .app-shell .monthly-calendar-header .monthly-calendar-title { grid-column: 1 / -1; order: 0; }
+  .app-shell .monthly-calendar-header > .calendar-month-button { grid-column: 1; grid-row: 2; }
+  .app-shell .monthly-calendar-header .monthly-calendar-actions { display: contents; }
+  .app-shell .monthly-calendar-header .monthly-calendar-actions .today-btn { grid-column: 2; grid-row: 2; justify-self: center; }
+  .app-shell .monthly-calendar-header .monthly-calendar-actions .calendar-month-button { grid-column: 3; grid-row: 2; }
+}
+
+/* Reservation modal: `.modal.wide` (720px) was overriding the intended
+   1120px width, starving the form column. Desktop only. */
+@media (min-width: 901px) {
+  .modal.wide.reservation-smart-modal { width: min(1120px, calc(100% - 32px)); }
+}
+/* Helper text and selects inside the form never collapse to a sliver. */
+.reservation-form-panel .field-help { overflow-wrap: break-word; word-break: normal; }
+.reservation-form-panel select { min-width: 0; text-overflow: ellipsis; }

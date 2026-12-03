@@ -145,3 +145,12 @@ For the local XAMPP database, select `orgroom_db` in phpMyAdmin and import/run:
 The backend also adds the three facility metadata columns automatically at startup. New Consultation Rooms, the two added classrooms, and Pool are marked `schedule_configured = 0`; they remain unavailable for booking until a Super Admin adds a real weekly schedule. The Pool is deliberately labelled with an unspecified location because no verified building/floor information was supplied.
 
 The Available Rooms page groups School Building facilities by Ground Floor, Second Floor, and Third Floor. Any School Building facility without verified floor information appears under `Floor not specified`. The Super Admin facility editor can maintain floor and location descriptions.
+
+## Interactive Facility Availability Calendar
+
+The latest calendar enhancement and its verification notes are documented in [`REROOM_INTERACTIVE_AVAILABILITY_CALENDAR_UPDATE.md`](./REROOM_INTERACTIVE_AVAILABILITY_CALENDAR_UPDATE.md). The feature uses the authenticated database-backed `/api/facility-availability` endpoint and the existing reservation form/workflow; no schema migration is required for this revision.
+
+
+## Critical improvements and automated tests
+
+See [ORGROOM_CRITICAL_IMPROVEMENTS_REPORT.md](./ORGROOM_CRITICAL_IMPROVEMENTS_REPORT.md) for the current implementation scope, known limitations, and verification status. Run `npm test` to execute the isolated backend rule tests. Run `npm run build` after `npm ci` before any deployment.
