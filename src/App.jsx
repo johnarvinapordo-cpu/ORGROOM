@@ -10,6 +10,7 @@ import {
 import RoomImage from './RoomImage.jsx';
 import ChatWidget from './ChatWidget.jsx';
 import SuperAdminConsole from './SuperAdminConsole.jsx';
+import DashboardAnalytics from './DashboardAnalytics.jsx';
 import OnboardingGuide, { OnboardingGuideLibrary, getPageGuideForTab, getPageGuidesForRole } from './OnboardingGuide.jsx';
 import { parseApiTimestamp, formatManilaTime, formatManilaDate, formatManilaDateTime, manilaTodayISO, manilaCurrentMinutes } from './utils/time.js';
 import {
@@ -1301,6 +1302,7 @@ function Overview({
   user,
   rooms,
   reservations,
+  weekly = [],
   setTab
 }) {
   const mine = hasAdminAccess(user.role)
@@ -1402,6 +1404,8 @@ function Overview({
           </section>
         </div>
       </div>
+
+      <DashboardAnalytics role={hasAdminAccess(user.role) ? 'ADMIN' : 'TEACHER'} rooms={rooms} reservations={mine} weekly={weekly} />
     </div>
   );
 }
@@ -1620,6 +1624,8 @@ function AdminDashboard({
         <div><span>Pending</span><b>{pending.length}</b></div>
       </div>
 
+      <DashboardAnalytics role="ADMIN" rooms={rooms} reservations={reservations} weekly={weekly} />
+
     </div>
   );
 }
@@ -1666,6 +1672,7 @@ function SuperAdminDashboard({ rooms, reservations, weekly, setTab, onRefresh, l
       </section>
     </div>
     <div className="admin-summary-strip"><div><span>Available facilities</span><b>{available.length}</b></div><div><span>Approved reservations</span><b>{approved.length}</b></div><div><span>Weekly schedules</span><b>{weekly.length}</b></div><div><span>Pending records for oversight</span><b>{pending.length}</b></div></div>
+    <DashboardAnalytics role="SUPER_ADMIN" rooms={rooms} reservations={reservations} weekly={weekly} />
   </div>;
 }
 
@@ -2346,6 +2353,7 @@ function ReservationModal({
   user,
   onClose,
   onCreated,
+  onSelectRoom,
   requestConfirmation
 }){
 
@@ -2361,8 +2369,12 @@ function ReservationModal({
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   const [duplicateConflicts,setDuplicateConflicts]=useState([]);
+  const [roomRecommendations,setRoomRecommendations]=useState([]);
+  const [capacityConfigurationRooms,setCapacityConfigurationRooms]=useState([]);
+  const [recommendationLoading,setRecommendationLoading]=useState(false);
+  const [recommendationError,setRecommendationError]=useState('');
   const isClassroom = String(room?.type || '').trim().toLowerCase() === 'classroom';
-  const effectiveCapacity = isClassroom ? 55 : (room?.capacity == null ? null : Number(room.capacity));
+  const effectiveCapacity = room?.capacity == null ? null : Number(room.capacity);
   const [schedule,setSchedule]=useState({weekly:[],reservations:[]});
   const [scheduleSegments,setScheduleSegments]=useState([]);
   const [scheduleLoading,setScheduleLoading]=useState(false);
@@ -2666,13 +2678,40 @@ const availability = useMemo(() => {
     setError('');
   };
 
+
+  useEffect(()=>{
+    if(String(user?.role||'').toLowerCase()!=='teacher') return;
+    const students=Number(form.attendees);
+    const [a,b]=[parseTime(form.startTime),parseTime(form.endTime)];
+    if(!form.date || !Number.isInteger(students) || students<0 || !Number.isFinite(a) || !Number.isFinite(b) || b<=a){
+      setRoomRecommendations([]);
+      setCapacityConfigurationRooms([]);
+      setRecommendationError('');
+      return;
+    }
+    let cancelled=false;
+    setRecommendationLoading(true);
+    setRecommendationError('');
+    const timeSlot=`${form.startTime} - ${form.endTime}`;
+    api(`/api/room-recommendations?date=${encodeURIComponent(form.date)}&timeSlot=${encodeURIComponent(timeSlot)}&students=${encodeURIComponent(students)}`)
+      .then(data=>{
+        if(cancelled)return;
+        setRoomRecommendations(Array.isArray(data.recommendations)?data.recommendations:[]);
+        setCapacityConfigurationRooms(Array.isArray(data.needsCapacityConfiguration)?data.needsCapacityConfiguration:[]);
+      })
+      .catch(error=>{if(!cancelled){setRoomRecommendations([]);setRecommendationError(error.message||'Unable to load room recommendations.');}})
+      .finally(()=>{if(!cancelled)setRecommendationLoading(false);});
+    return ()=>{cancelled=true;};
+  },[user?.role,form.date,form.startTime,form.endTime,form.attendees]);
+
   const submit = async (e, confirmDuplicateConflict = false) => {
     e?.preventDefault?.();
     setError('');
 
     const a = parseTime(form.startTime);
     const b = parseTime(form.endTime);
-    const attendeeCount = Number(form.attendees);
+    const studentCount = Number(form.attendees);
+    const attendeeCount = String(user?.role||'').toLowerCase()==='teacher' ? studentCount + 1 : studentCount;
 
     if (!Number.isFinite(a) || !Number.isFinite(b) || b - a < 15) {
       setError('End time must be later than start time. Reservations must be at least 15 minutes.');
@@ -2689,18 +2728,17 @@ const availability = useMemo(() => {
       return;
     }
 
-    if (!Number.isFinite(attendeeCount) || attendeeCount < 1) {
-      setError(isClassroom ? 'Enter a whole number of students from 1 to 55.' : 'Enter at least one attendee.');
+    if (!Number.isInteger(studentCount) || studentCount < (String(user?.role||'').toLowerCase()==='teacher' ? 0 : 1)) {
+      setError('Enter a valid whole-number attendee count.');
       return;
     }
 
-    if (isClassroom && (!Number.isInteger(attendeeCount) || attendeeCount > 55)) {
-      setError('This classroom can accommodate a maximum of 55 students. Please reduce the number of students or select another suitable facility.');
+    if (effectiveCapacity != null && attendeeCount > effectiveCapacity) {
+      setError(`This facility can accommodate ${effectiveCapacity} people, including the Teacher. Choose a suitable room or reduce the student count.`);
       return;
     }
-
-    if (!isClassroom && effectiveCapacity && attendeeCount > effectiveCapacity) {
-      setError(`This facility can accommodate up to ${effectiveCapacity} people.`);
+    if (String(user?.role||'').toLowerCase()==='teacher' && effectiveCapacity == null) {
+      setError('This room has no registered capacity. Ask the Super Admin to configure its capacity before reserving it.');
       return;
     }
 
@@ -2808,7 +2846,7 @@ const visualBlocks = scheduleError
             <h2>{room.name}</h2>
             <p>
               {room.building}
-              {isClassroom ? ' · Capacity: 55 students' : (effectiveCapacity != null ? ` · ${effectiveCapacity} people` : '')}
+              {effectiveCapacity != null ? ` · Capacity: ${effectiveCapacity} people` : ' · Capacity not configured'}
               {room.type?` · ${room.type}`:''}
             </p>
           </div>
@@ -2822,21 +2860,32 @@ const visualBlocks = scheduleError
             <label>Event type<select value={form.eventType} onChange={e=>set('eventType',e.target.value)}><option>Academic Lecture</option><option>Departmental Exam</option><option>Meeting</option><option>Training / Workshop</option><option>School Event</option><option>Other</option></select></label>
             <label>Date<input type="date" value={form.date} onChange={e=>set('date',e.target.value)} required/></label>
             <label>
-              {isClassroom ? 'Number of Students' : 'Attendees'}
+              {String(user?.role||'').toLowerCase()==='teacher' ? 'Number of Students' : 'Attendees'}
               <input
                 type="number"
-                min="1"
-                max={effectiveCapacity || undefined}
+                min={String(user?.role||'').toLowerCase()==='teacher' ? '0' : '1'}
                 step="1"
                 inputMode="numeric"
                 value={form.attendees}
                 onChange={e=>set('attendees',e.target.value)}
                 required
               />
-              {isClassroom && <small className="field-help">Classroom capacity: 55 students. Enter a whole number.</small>}
+              {String(user?.role||'').toLowerCase()==='teacher' && <small className="field-help">The Teacher is included automatically. Total room occupancy: {Number(form.attendees||0)+1} people.</small>}
             </label>
             <label>Start time<input value={form.startTime} onChange={e=>set('startTime',e.target.value)} placeholder="09:00 AM" required/></label>
             <label>End time<input value={form.endTime} onChange={e=>set('endTime',e.target.value)} placeholder="10:00 AM" required/></label>
+            {String(user?.role||'').toLowerCase()==='teacher' && <div className="span-2 smart-room-recommendations">
+              <div className="smart-room-heading"><div><span className="eyebrow">SMART ROOM RECOMMENDATION</span><h3>Suitable rooms for {Number(form.attendees||0)+1} occupants</h3><p>Sorted from the smallest suitable capacity to the largest.</p></div>{recommendationLoading&&<span className="field-help">Checking live availability…</span>}</div>
+              {recommendationError&&<div className="alert danger">{recommendationError}</div>}
+              {!recommendationLoading&&!recommendationError&&roomRecommendations.length===0&&<p className="field-help">No suitable available room found for the selected date, time, and number of students.</p>}
+              <div className="smart-room-list">{roomRecommendations.map((item,index)=><button type="button" key={item.id} className={`smart-room-option ${Number(room?.id)===Number(item.id)?'selected':''}`} onClick={()=>onSelectRoom?.(item)}>
+                <span className="smart-room-option-main"><strong>{item.name}</strong><small>{item.building}</small></span>
+                <span className="smart-room-option-meta"><strong>{item.capacity} capacity</strong><small>{item.availableSeats} seats remaining · {item.availabilityStatus}</small></span>
+                {item.recommended&&<span className="smart-room-best-label">Recommended</span>}
+                {Number(room?.id)===Number(item.id)&&<span className="smart-room-selected-label">Selected</span>}
+              </button>)}</div>
+              {capacityConfigurationRooms.length>0&&<p className="field-help">Capacity configuration required: {capacityConfigurationRooms.map(item=>`${item.name} (${item.building})`).join(', ')}. These rooms are not recommended until the Super Admin registers their capacities.</p>}
+            </div>}
             <label className="span-2">Purpose<textarea value={form.purpose} onChange={e=>set('purpose',e.target.value)} placeholder="What will the room be used for?" required/></label>
 
             <div className="reservation-summary-card span-2">
@@ -5279,6 +5328,7 @@ export default function App(){
           user={user}
           rooms={rooms}
           reservations={reservations}
+          weekly={weekly}
           setTab={setTab}
         />
       );
@@ -5464,6 +5514,7 @@ export default function App(){
       {booking && (
         <ReservationModal
           room={booking.room}
+          onSelectRoom={selected=>setBooking(current=>current?({...current,room:{...current.room,...selected,type:current.room.type}}):current)}
           initialDate={booking.initialDate}
           initialTimeSlot={booking.initialTimeSlot}
           user={user}

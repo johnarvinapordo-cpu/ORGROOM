@@ -1,0 +1,45 @@
+/* Data analytics section shared by the Teacher, Admin and Super Admin dashboards. */
+.rr-analytics { margin-top: 20px; display: grid; gap: 14px; }
+.rr-analytics-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.rr-analytics-head h3 { margin: 4px 0 4px; font-size: 18px; color: var(--ink); }
+.rr-analytics-head p { margin: 0; color: var(--muted); font-size: 13px; max-width: 70ch; }
+.rr-analytics-mark { width: 28px; height: 28px; color: var(--primary); flex: none; }
+
+.rr-insight-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.rr-insight { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--panel); }
+.rr-insight-icon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: 10px; background: var(--panel-soft, var(--line)); color: var(--primary); flex: none; }
+.rr-insight-icon svg { width: 18px; height: 18px; }
+.rr-insight small { display: block; color: var(--muted); font-size: 11px; font-weight: 600; letter-spacing: .02em; }
+.rr-insight b { display: block; margin-top: 2px; font-size: 16px; color: var(--ink); }
+.rr-insight em { display: block; margin-top: 3px; font-style: normal; font-size: 11.5px; line-height: 1.4; color: var(--muted); }
+
+.rr-chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.rr-chart-panel { min-width: 0; }
+.rr-chart-panel.wide { grid-column: 1 / -1; }
+.rr-chart-head { margin-bottom: 10px; }
+.rr-chart-head h3 { margin: 3px 0 2px; font-size: 15px; color: var(--ink); }
+.rr-chart-head p { margin: 0; font-size: 12px; color: var(--muted); }
+
+.rr-chart { width: 100%; height: auto; display: block; }
+.rr-chart .grid-line { stroke: var(--line); stroke-width: 1; }
+.rr-chart .track { fill: var(--line); opacity: .55; }
+.rr-chart .t-muted, .rr-donut .t-muted { fill: var(--muted); }
+.rr-chart .t-soft { fill: var(--ink-soft); }
+.rr-chart .t-ink, .rr-donut .t-ink { fill: var(--ink); }
+.rr-donut .track-ring { stroke: var(--line); opacity: .55; }
+
+.rr-donut-row { display: flex; align-items: center; gap: 20px; flex-wrap: wrap; }
+.rr-donut { width: 170px; height: 170px; flex: none; }
+.rr-legend { display: grid; gap: 8px; min-width: 150px; flex: 1; }
+.rr-legend > div { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; color: var(--ink-soft); }
+.rr-legend span { display: inline-flex; align-items: center; gap: 8px; }
+.rr-legend i { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+.rr-legend b { color: var(--ink); }
+
+.rr-empty { margin: 8px 0; color: var(--muted); font-size: 13px; }
+.rr-note { display: flex; gap: 8px; align-items: flex-start; margin: 0; padding: 12px 14px; border-radius: 12px; background: var(--panel-soft, var(--panel)); color: var(--ink-soft); font-size: 13px; }
+.rr-note svg { width: 16px; height: 16px; flex: none; margin-top: 2px; color: var(--primary); }
+
+@media (max-width: 860px) {
+  .rr-chart-grid { grid-template-columns: 1fr; }
+}

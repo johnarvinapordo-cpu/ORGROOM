@@ -9416,3 +9416,20 @@ html:not(.dark-mode) .auth-card .link-button {
 .app-shell.dark-mode .pf-privacy-note{background:rgba(37,99,235,.13);border-color:rgba(96,165,250,.25);color:#c8dcff}.app-shell.dark-mode .pf-person-avatar{background:linear-gradient(145deg,#263f68,#1c3155);color:#bfdbfe}.app-shell.dark-mode .pf-approved{background:rgba(22,163,106,.16);color:#78d9ad}.app-shell.dark-mode .pf-conflict-note{background:rgba(217,145,26,.13);color:#f5ca79}
 @media(max-width:900px){.pf-filter-controls{grid-template-columns:repeat(2,minmax(0,1fr))}.pf-filter-controls button{width:100%}}
 @media(max-width:640px){.person-finder-page{gap:12px}.pf-search-panel,.pf-profile-card,.pf-current-panel,.pf-filter-panel{padding:14px;border-radius:15px}.pf-search-heading h2{font-size:17px}.pf-search-box{height:48px;padding:0 10px}.pf-search-box kbd{display:none}.pf-profile-card{align-items:flex-start;flex-wrap:wrap}.pf-clear-person{margin-left:0;width:100%;height:38px}.pf-current-heading,.pf-filter-heading{align-items:flex-start;flex-direction:column}.pf-current-grid,.pf-timeline-grid{grid-template-columns:1fr}.pf-filter-controls{grid-template-columns:1fr 1fr}.pf-filter-controls label:nth-child(3),.pf-filter-controls label:nth-child(4){grid-column:span 2}.pf-filter-controls button{min-width:0;padding:0 8px;font-size:12px}.pf-live-label{font-size:10px}.pf-reservation-card{padding:11px}}
+
+
+/* Smart room recommendation feature */
+.smart-room-recommendations{grid-column:1/-1;border:1px solid var(--line,#d9e2ef);border-radius:14px;padding:16px;background:var(--surface-soft,#f6f9fd);min-width:0}
+.smart-room-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:12px}
+.smart-room-heading h3{margin:4px 0;font-size:1rem}
+.smart-room-heading p{margin:0;color:var(--muted,#64748b);font-size:.82rem}
+.smart-room-list{display:grid;gap:8px}
+.smart-room-option{position:relative;display:flex;align-items:center;gap:12px;text-align:left;width:100%;padding:12px;border:1px solid var(--line,#d9e2ef);border-radius:10px;background:var(--surface,#fff);color:inherit;cursor:pointer}
+.smart-room-option:hover,.smart-room-option.selected{border-color:var(--accent,#3478f6);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent,#3478f6) 14%,transparent)}
+.smart-room-option-main,.smart-room-option-meta{display:grid;gap:3px;min-width:0}
+.smart-room-option-main{flex:1}
+.smart-room-option-main small,.smart-room-option-meta small{color:var(--muted,#64748b);font-size:.78rem}
+.smart-room-option-meta{text-align:right}
+.smart-room-best-label,.smart-room-selected-label{font-size:.68rem;font-weight:800;white-space:nowrap;border-radius:999px;padding:5px 8px;background:#e5efff;color:#1d4ed8}
+.smart-room-selected-label{background:#e7f7ee;color:#167345}
+@media(max-width:640px){.smart-room-option{align-items:flex-start;flex-wrap:wrap}.smart-room-option-meta{text-align:left}.smart-room-heading{flex-direction:column}}

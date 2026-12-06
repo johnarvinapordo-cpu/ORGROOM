@@ -839,13 +839,12 @@ function validateReservationInput({
     );
   }
 
-  const isClassroom = String(facility.type || '').trim().toLowerCase() === 'classroom';
-  const capacityCheck = validateAttendeeCapacity({ attendees, capacity:facility.capacity, isClassroom });
+  const capacityCheck = validateAttendeeCapacity({ attendees, capacity:facility.capacity, isClassroom:false });
   if (!capacityCheck.valid) {
-    const message = isClassroom && Number(attendees) > 55
-      ? 'This classroom can accommodate a maximum of 55 students. Please reduce the number of students or select another suitable facility.'
-      : capacityCheck.message;
-    throw Object.assign(new Error(message), { status:400, code:'INVALID_ATTENDEE_CAPACITY' });
+    throw Object.assign(new Error(capacityCheck.message), { status:400, code:'INVALID_ATTENDEE_CAPACITY' });
+  }
+  if (facility.capacity == null || Number(facility.capacity) <= 0) {
+    throw Object.assign(new Error('This facility has no registered capacity. Ask the Super Admin to configure its capacity before reserving it.'), { status:409, code:'FACILITY_CAPACITY_NOT_CONFIGURED' });
   }
 
   if (!String(purpose || '').trim()) {
@@ -2743,6 +2742,100 @@ app.get('/api/search',async(req,res)=>{
 });
 
 app.get('/api/room-schedule',async(req,res)=>{try{if(!await requireAuth(req,res))return;const facilityId=Number(req.query.facilityId);const date=String(req.query.date||'').trim();if(!Number.isInteger(facilityId)||facilityId<=0||!/^\d{4}-\d{2}-\d{2}$/.test(date))return res.status(400).json({message:'A valid facility and date are required.'});const activeFacility=(await dbQuery('SELECT id FROM facilities WHERE id=? AND COALESCE(is_archived,0)=0',[facilityId]))[0];if(!activeFacility)return res.status(404).json({message:'This facility is not currently available.'});res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const weeklyRows=await dbQuery(`SELECT * FROM weekly_room_schedules WHERE facility_id=? AND is_active=1 AND day_of_week=DAYNAME(?) AND HOUR(start_time)<24 AND HOUR(end_time)<24 AND end_time>start_time AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY') AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%' AND (term_start IS NULL OR term_start<=?) AND (term_end IS NULL OR term_end>=?) ORDER BY start_time`,[facilityId,date,date,date]);const reservationRows=await dbQuery(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.reservation_date=? AND r.status IN ('PENDING','APPROVED') AND (r.facility_id=? OR (r.facility_id IS NULL AND r.room_name=(SELECT name FROM facilities WHERE id=? LIMIT 1) AND r.building=(SELECT building FROM facilities WHERE id=? LIMIT 1))) ORDER BY r.time_slot,r.id`,[date,facilityId,facilityId,facilityId]);const segments=buildRoomAvailabilitySegments(weeklyRows,reservationRows);res.json({date,facilityId,operatingStart:runtimeSystemSettings.reservationStartMinutes,operatingEnd:runtimeSystemSettings.reservationEndMinutes,segments,weekly:weeklyRows.map(mapWeekly),reservations:reservationRows.map(mapReservation)});}catch(e){res.status(500).json({message:'Unable to load the room schedule.'})}});
+
+
+// Capacity-aware room recommendations. Availability uses the same live
+// weekly schedules and active reservation records as the room schedule API.
+app.get('/api/room-recommendations', async (req, res) => {
+  try {
+    const user = await requireAuth(req, res);
+    if (!user) return;
+    const date = String(req.query.date || '').trim();
+    const timeSlot = String(req.query.timeSlot || '').trim();
+    const students = Number(req.query.students);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isInteger(students) || students < 0 || students > 10000) {
+      return res.status(400).json({ message: 'Enter a valid date and whole-number student count.' });
+    }
+    const [start, end] = timeSlotParts(timeSlot);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+      return res.status(400).json({ message: 'Enter a valid start and end time to find suitable rooms.' });
+    }
+    const occupants = students + 1; // Include the requesting Teacher.
+    if (date < localTodayISO() || !isWithinReservationWindow(start,end) ||
+        (date === localTodayISO() && start <= manilaCurrentMinutes())) {
+      res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');
+      return res.json({date,timeSlot,students,occupants,recommendations:[],needsCapacityConfiguration:[]});
+    }
+    const facilities = await dbQuery(
+      `SELECT id,name,building,capacity,type,status,schedule_configured
+       FROM facilities
+       WHERE COALESCE(is_archived,0)=0
+       ORDER BY building,name`
+    );
+    const recommendations = [];
+    const needsCapacityConfiguration = [];
+    for (const facility of facilities) {
+      const cap = facility.capacity == null || Number(facility.capacity) <= 0 ? null : Number(facility.capacity);
+      if (cap == null) {
+        needsCapacityConfiguration.push({ id:Number(facility.id), name:facility.name, building:facility.building });
+        continue;
+      }
+      if (Number(facility.schedule_configured ?? 1) === 0 ||
+          ['MAINTENANCE','INACTIVE','CLOSED','DISABLED','UNAVAILABLE'].includes(String(facility.status || 'AVAILABLE').toUpperCase()) ||
+          cap < occupants) continue;
+      const weekly = await dbQuery(
+        `SELECT start_time,end_time FROM weekly_room_schedules
+         WHERE facility_id=? AND is_active=1 AND day_of_week=DAYNAME(?)
+           AND HOUR(start_time)<24 AND HOUR(end_time)<24 AND end_time>start_time
+           AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY')
+           AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%'
+           AND (term_start IS NULL OR term_start<=?) AND (term_end IS NULL OR term_end>=?)`,
+        [facility.id,date,date,date]
+      );
+      const reservations = await dbQuery(
+        `SELECT time_slot,status FROM reservations
+         WHERE reservation_date=? AND status IN ('PENDING','APPROVED')
+           AND (facility_id=? OR (facility_id IS NULL AND room_name=? AND building=?))`,
+        [date,facility.id,facility.name,facility.building]
+      );
+      const parseRecommendationClock = value => {
+        const text=String(value||'').trim();
+        const match=text.match(/^(\d{1,2}):(\d{2})(?::\d{2})?\s*(AM|PM)?$/i);
+        if(!match)return NaN;
+        let hour=Number(match[1]), minute=Number(match[2]);
+        if(minute>59)return NaN;
+        if(match[3]){
+          if(hour<1||hour>12)return NaN;
+          const ap=match[3].toUpperCase();
+          if(ap==='PM'&&hour!==12)hour+=12;
+          if(ap==='AM'&&hour===12)hour=0;
+        }else if(hour>23)return NaN;
+        return hour*60+minute;
+      };
+      const overlaps = (slot) => {
+        const parts=String(slot||'').split(/\s*(?:-|–|—|to)\s*/i);
+        const a=parseRecommendationClock(parts[0]), b=parseRecommendationClock(parts[1]);
+        return Number.isFinite(a) && Number.isFinite(b) && start < b && a < end;
+      };
+      if (weekly.some(row => start < parseRecommendationClock(row.end_time) && parseRecommendationClock(row.start_time) < end) ||
+          reservations.some(row => overlaps(row.time_slot))) continue;
+      recommendations.push({
+        id:Number(facility.id), name:facility.name, building:facility.building,
+        capacity:cap, availableSeats:cap-occupants, availabilityStatus:'AVAILABLE'
+      });
+    }
+    recommendations.sort((a,b)=>a.capacity-b.capacity || a.name.localeCompare(b.name));
+    res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.json({
+      date, timeSlot, students, occupants,
+      recommendations:recommendations.map((item,index)=>({...item,recommended:index===0})),
+      needsCapacityConfiguration
+    });
+  } catch (error) {
+    console.error('Room recommendation lookup failed:', error);
+    res.status(500).json({ message:'Unable to check room recommendations right now.' });
+  }
+});
 
 app.post('/api/reservations', async (req, res) => {
   try {
