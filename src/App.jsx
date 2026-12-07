@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays, ChevronLeft, ChevronRight, Clock3, DoorOpen, LayoutDashboard,
   LogOut, Menu, Search, Settings, ShieldCheck, UserRound, Users, Building2, Crown,
@@ -24,6 +24,9 @@ import './styles.css';
 import './calm-campus.css';
 
 const API = import.meta.env.VITE_API_URL || '';
+
+// Avoid replacing React state with equivalent API payloads during silent polling.
+const sameData = (left, right) => left === right || JSON.stringify(left) === JSON.stringify(right);
 const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const emptyForm = {
   orgName:'',
@@ -1289,7 +1292,7 @@ function Status({value}){
 
 function roomCapacityLabel(room) {
   const isClassroom = String(room?.type || '').trim().toLowerCase() === 'classroom';
-  if (isClassroom) return `${Number(room?.capacity) > 0 ? Number(room.capacity) : 55} students`;
+  if (isClassroom) return Number(room?.capacity) > 0 ? `${Number(room.capacity)} students` : 'Capacity not configured';
   return room?.capacity != null ? `${Number(room.capacity)} people` : 'Capacity not listed';
 }
 
@@ -2966,7 +2969,7 @@ const visualBlocks = scheduleError
    CALENDAR
    ============================================================ */
 
-function Calendar({
+const Calendar = React.memo(function Calendar({
   rooms,
   reservations,
   weekly,
@@ -2985,6 +2988,7 @@ function Calendar({
   const [availabilityError,setAvailabilityError]=useState('');
   const [preferredStart,setPreferredStart]=useState('');
   const [preferredEnd,setPreferredEnd]=useState('');
+  const [studentCountPreference,setStudentCountPreference]=useState('');
   const [showUnavailable,setShowUnavailable]=useState(false);
   const [availabilityRetry,setAvailabilityRetry]=useState(0);
   const selectedISO=toISO(selectedDate);
@@ -2999,27 +3003,43 @@ function Calendar({
   useEffect(()=>{
     let cancelled=false;
     let first=true;
+    let requestInFlight=false;
+    let activeController=null;
     const refresh=async()=>{
-      if(first&&!cancelled)setAvailabilityLoading(true);
+      // Skip a tick/focus refresh while the previous request is still running.
+      if(cancelled||requestInFlight)return;
+      requestInFlight=true;
+      if(first)setAvailabilityLoading(true);
+      activeController=new AbortController();
       try{
-        const result=await api(`/api/facility-availability?startDate=${encodeURIComponent(rangeStart)}&endDate=${encodeURIComponent(rangeEnd)}`);
+        const result=await api(`/api/facility-availability?startDate=${encodeURIComponent(rangeStart)}&endDate=${encodeURIComponent(rangeEnd)}`,{signal:activeController.signal});
         if(cancelled)return;
-        setAvailabilityData(result.days||{});
-        setAvailabilityError('');
+        const nextDays=result.days||{};
+        setAvailabilityData(current=>sameData(current,nextDays)?current:nextDays);
+        setAvailabilityError(current=>current?'':current);
       }catch(error){
-        if(cancelled)return;
-        setAvailabilityError(error.message||'Unable to load live facility availability.');
+        if(cancelled||error?.name==='AbortError')return;
+        setAvailabilityError(current=>current===(error.message||'Unable to load live facility availability.')?current:(error.message||'Unable to load live facility availability.'));
       }finally{
-        if(!cancelled&&first)setAvailabilityLoading(false);
-        first=false;
+        if(!cancelled){
+          if(first)setAvailabilityLoading(false);
+          first=false;
+          requestInFlight=false;
+          activeController=null;
+        }
       }
     };
     refresh();
     const timer=setInterval(refresh,15000);
     const onFocus=()=>refresh();
     window.addEventListener('focus',onFocus);
-    return()=>{cancelled=true;clearInterval(timer);window.removeEventListener('focus',onFocus);};
-  },[rangeStart,rangeEnd,rooms,reservations,weekly,availabilityRetry]);
+    return()=>{
+      cancelled=true;
+      clearInterval(timer);
+      window.removeEventListener('focus',onFocus);
+      activeController?.abort();
+    };
+  },[rangeStart,rangeEnd,availabilityRetry]);
 
   const selectedDay=availabilityData[selectedISO];
   const facilities=selectedDay?.facilities||[];
@@ -3031,15 +3051,32 @@ function Calendar({
   };
   const preferredValid=Boolean(preferredStart&&preferredEnd&&parseClock(preferredEnd)>parseClock(preferredStart));
   const preferredPartial=Boolean(preferredStart||preferredEnd)&&!preferredValid;
-  const suggestions=availableFacilities.map(room=>{
+  const hasStudentPreference=studentCountPreference!=='' && Number.isInteger(Number(studentCountPreference)) && Number(studentCountPreference)>0;
+  const requestedStudents=hasStudentPreference?Number(studentCountPreference):null;
+  // Teacher reservations count the teacher as one additional occupant, matching
+  // the existing reservation validation rule (students + requesting teacher).
+  const requestedOccupants=hasStudentPreference?requestedStudents+1:null;
+  const decorateRoom=room=>{
     const slots=room.availableSlots||[];
     const matchingSlots=preferredValid?slots.filter(slot=>slot.start<=parseClock(preferredStart)&&slot.end>=parseClock(preferredEnd)):slots;
-    return {...room,matchingSlots,slotCount:slots.length,longestSlot:Math.max(0,...slots.map(slot=>slot.duration))};
-  }).sort((a,b)=>{
-    if(preferredValid&&a.matchingSlots.length!==b.matchingSlots.length)return b.matchingSlots.length-a.matchingSlots.length;
+    const capacity=room.capacity==null||!Number.isFinite(Number(room.capacity))||Number(room.capacity)<=0?null:Number(room.capacity);
+    return {...room,capacity,matchingSlots,slotCount:slots.length,longestSlot:Math.max(0,...slots.map(slot=>slot.duration)),
+      capacityConfigured:capacity!==null,
+      capacitySuitable:!hasStudentPreference?true:(capacity!==null&&capacity>=requestedOccupants),
+      remainingCapacity:capacity!==null&&hasStudentPreference?capacity-requestedOccupants:null,
+      matchesPreferredTime:!preferredValid||matchingSlots.length>0};
+  };
+  const sortSuggestions=(a,b)=>{
+    if(preferredValid&&hasStudentPreference&&a.matchesPreferredTime!==b.matchesPreferredTime)return Number(b.matchesPreferredTime)-Number(a.matchesPreferredTime);
+    if(preferredValid&&!hasStudentPreference&&a.matchingSlots.length!==b.matchingSlots.length)return b.matchingSlots.length-a.matchingSlots.length;
+    if(hasStudentPreference&&a.capacity!==null&&b.capacity!==null&&a.capacity!==b.capacity)return a.capacity-b.capacity;
     if(a.slotCount!==b.slotCount)return b.slotCount-a.slotCount;
     return b.longestSlot-a.longestSlot||String(a.name).localeCompare(String(b.name));
-  });
+  };
+  const decoratedAvailable=availableFacilities.map(decorateRoom);
+  const suggestions=decoratedAvailable.filter(room=>room.capacityConfigured&&room.capacitySuitable).sort(sortSuggestions);
+  const insufficientCapacityRooms=hasStudentPreference?decoratedAvailable.filter(room=>room.capacityConfigured&&!room.capacitySuitable).sort(sortSuggestions):[];
+  const unconfiguredCapacityRooms=hasStudentPreference?decoratedAvailable.filter(room=>!room.capacityConfigured):[];
   const calendarCells=Array.from({length:totalCalendarCells},(_,index)=>{
     const date=new Date(Date.UTC(gridStart.getUTCFullYear(),gridStart.getUTCMonth(),gridStart.getUTCDate()+index,12));
     const iso=toISO(date);
@@ -3062,6 +3099,32 @@ function Calendar({
   const statusText=status=>status==='AVAILABLE'?'Available':status==='PARTIALLY_AVAILABLE'?'Partially available':status==='FULLY_BOOKED'?'Fully booked':'Unavailable';
   const statusClass=status=>status==='AVAILABLE'?'available':status==='PARTIALLY_AVAILABLE'?'limited':status==='FULLY_BOOKED'?'unavailable':'unavailable';
   const clearPreferred=()=>{setPreferredStart('');setPreferredEnd('');};
+  const clearStudentPreference=()=>setStudentCountPreference('');
+  const renderSuggestionCards=(roomsToRender,rankOffset=0,showCapacityWarning=false,showCapacityUnconfigured=false)=>(
+    <div className="calendar-suggestion-grid">
+      {roomsToRender.map((room,index)=>{
+        const roomForCard=roomDisplayData(room);
+        const matched=preferredValid&&room.matchingSlots.length>0;
+        return <article className={`calendar-suggestion-card ${showCapacityWarning?'is-insufficient-capacity':''} ${showCapacityUnconfigured?'is-capacity-unconfigured':''}`} key={room.id}>
+          <div className="calendar-suggestion-image"><RoomImage room={roomForCard} className="calendar-suggestion-photo"/><span className={`calendar-suggestion-status ${statusClass(room.availabilityStatus)}`}>{statusText(room.availabilityStatus)}</span>{preferredValid&&matched&&<span className="calendar-preferred-match"><CheckCircle2 size={13}/> Matches preferred time</span>}</div>
+          <div className="calendar-suggestion-content">
+            <div className="calendar-suggestion-title"><div><span className="eyebrow">{room.building||'Campus facility'}</span><h4>{room.name}</h4></div><span className="calendar-suggestion-rank">#{rankOffset+index+1}</span></div>
+            <p className="calendar-suggestion-meta">{[room.buildingCode,room.floor,room.type].filter(Boolean).join(' · ')||'Facility details'}</p>
+            {hasStudentPreference&&room.capacityConfigured&&<div className="calendar-capacity-details"><span>Registered room capacity <b>{room.capacity} people</b></span><span>Remaining capacity <b>{room.remainingCapacity} seats</b></span></div>}
+            {showCapacityUnconfigured&&<p className="calendar-capacity-warning is-unconfigured" role="status"><AlertTriangle size={15}/> Capacity not configured – Ask the Super Admin to register this room's capacity before relying on it for a class.</p>}
+            {showCapacityWarning&&<p className="calendar-capacity-warning" role="alert"><AlertTriangle size={15}/> Insufficient Capacity – This room cannot accommodate all {requestedStudents} students (including the requesting teacher).</p>}
+            {preferredValid&&!matched&&<p className="calendar-no-match-note">Does not match preferred time. Other available time slots are listed below.</p>}
+            <div className="calendar-slot-heading"><b>Available time slots</b><span>{room.availableSlots.length} {room.availableSlots.length===1?'slot':'slots'}</span></div>
+            <div className="calendar-slot-list">{room.availableSlots.map((slot,slotIndex)=>{
+              const isMatch=preferredValid&&slot.start<=parseClock(preferredStart)&&slot.end>=parseClock(preferredEnd);
+              const label=slot.label||`${formatTime(slot.start)} – ${formatTime(slot.end)}`;
+              return <button key={`${slot.start}-${slot.end}-${slotIndex}`} type="button" className={`calendar-slot-button ${isMatch?'is-match':''}`} onClick={()=>onBook(room,selectedISO,label)}><span><Clock3 size={14}/>{label}</span><small>{Math.floor(slot.duration/60)}h{slot.duration%60?` ${slot.duration%60}m`:''}</small><ChevronRight size={15}/></button>;
+            })}</div>
+          </div>
+        </article>;
+      })}
+    </div>
+  );
 
   return <div className="page">
     <div className="page-heading" data-guide-target="calendar-heading">
@@ -3086,37 +3149,38 @@ function Calendar({
       {availabilityError&&<div className="calendar-error" role="alert"><AlertTriangle size={17}/><span>{availabilityError} The calendar is not showing assumed availability. Try again in a moment.</span><button type="button" className="text-btn" onClick={()=>setAvailabilityRetry(value=>value+1)}>Retry</button></div>}
     </section>
     <div className="selected-date-banner"><div><span className="eyebrow">SELECTED DATE</span><strong>{displayDate}</strong></div><div className="selected-date-stats"><span><b>{counts.available}</b> available</span><span><b>{counts.partial}</b> partial</span><span><b>{counts.full}</b> full</span></div></div>
-    <section className="calendar-preferred-filter">
-      <div><span className="eyebrow">OPTIONAL TIME PREFERENCE</span><h3>Find a room for a specific time</h3><p>Rooms that can accommodate the entire requested period appear first. Other available rooms remain visible.</p></div>
-      <div className="calendar-preferred-controls"><label>Preferred start<input type="time" value={preferredStart} onChange={event=>setPreferredStart(event.target.value)}/></label><label>Preferred end<input type="time" value={preferredEnd} onChange={event=>setPreferredEnd(event.target.value)}/></label>{(preferredStart||preferredEnd)&&<button type="button" className="text-btn" onClick={clearPreferred}><X size={15}/> Clear filter</button>}</div>
-      {preferredPartial&&<div className="calendar-filter-hint" role="status">Enter both a preferred start and end time, with the end later than the start.</div>}
-    </section>
+    <div className="calendar-preference-grid">
+      <section className="calendar-preferred-filter">
+        <div><span className="eyebrow">OPTIONAL TIME PREFERENCE</span><h3>Find a room for a specific time</h3><p>Rooms that can accommodate the entire requested period appear first. Other available rooms remain visible.</p></div>
+        <div className="calendar-preferred-controls"><label>Preferred start<input type="time" value={preferredStart} onChange={event=>setPreferredStart(event.target.value)}/></label><label>Preferred end<input type="time" value={preferredEnd} onChange={event=>setPreferredEnd(event.target.value)}/></label>{(preferredStart||preferredEnd)&&<button type="button" className="text-btn" onClick={clearPreferred}><X size={15}/> Clear filter</button>}</div>
+        {preferredPartial&&<div className="calendar-filter-hint" role="status">Enter both a preferred start and end time, with the end later than the start.</div>}
+      </section>
+      <section className="calendar-preferred-filter calendar-capacity-filter">
+        <div><span className="eyebrow">OPTIONAL STUDENT CAPACITY PREFERENCE</span><h3>Find a room based on student count</h3><p>Enter the number of students to prioritize classrooms that can accommodate your group.</p></div>
+        <div className="calendar-preferred-controls"><label>Number of students<input type="text" inputMode="numeric" pattern="[0-9]*" autoComplete="off" placeholder="e.g. 30" maxLength={5} value={studentCountPreference} onChange={event=>{const value=event.target.value.replace(/[^0-9]/g,'');if(value===''||Number(value)<=10000)setStudentCountPreference(value);}}/></label>{studentCountPreference!==''&&<button type="button" className="text-btn" onClick={clearStudentPreference}><X size={15}/> Clear filter</button>}</div>
+        {studentCountPreference!==''&&(!Number.isInteger(Number(studentCountPreference))||Number(studentCountPreference)<1)&&<div className="calendar-filter-hint" role="status">Enter a whole number greater than zero.</div>}
+      </section>
+    </div>
     <div className="calendar-facilities-heading"><div><span className="eyebrow">ROOM SUGGESTIONS</span><h3>Available Rooms for {selectedDate.toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})}</h3><p>Choose an available time slot to continue in the existing reservation form.</p></div><span className="calendar-result-count">{suggestions.length} available {suggestions.length===1?'facility':'facilities'}</span></div>
-    {!availabilityLoading&&!availabilityError&&selectedDay&&suggestions.length>0&&<div className="calendar-suggestion-grid">
-      {suggestions.map((room,index)=>{
-        const roomForCard=roomDisplayData(room);
-        const matched=preferredValid&&room.matchingSlots.length>0;
-        return <article className="calendar-suggestion-card" key={room.id}>
-          <div className="calendar-suggestion-image"><RoomImage room={roomForCard} className="calendar-suggestion-photo"/><span className={`calendar-suggestion-status ${statusClass(room.availabilityStatus)}`}>{statusText(room.availabilityStatus)}</span>{preferredValid&&matched&&<span className="calendar-preferred-match"><CheckCircle2 size={13}/> Matches preferred time</span>}</div>
-          <div className="calendar-suggestion-content"><div className="calendar-suggestion-title"><div><span className="eyebrow">{room.building||'Campus facility'}</span><h4>{room.name}</h4></div><span className="calendar-suggestion-rank">#{index+1}</span></div>
-            <p className="calendar-suggestion-meta">{[room.buildingCode,room.floor,room.type,room.capacity!=null?`${room.capacity} capacity`:null].filter(Boolean).join(' · ')||'Facility details'}</p>
-            <div className="calendar-slot-heading"><b>Available time slots</b><span>{room.availableSlots.length} {room.availableSlots.length===1?'slot':'slots'}</span></div>
-            <div className="calendar-slot-list">{room.availableSlots.map((slot,slotIndex)=>{
-              const isMatch=preferredValid&&slot.start<=parseClock(preferredStart)&&slot.end>=parseClock(preferredEnd);
-              const label=slot.label||`${formatTime(slot.start)} – ${formatTime(slot.end)}`;
-              return <button key={`${slot.start}-${slot.end}-${slotIndex}`} type="button" className={`calendar-slot-button ${isMatch?'is-match':''}`} onClick={()=>onBook(room,selectedISO,label)}><span><Clock3 size={14}/>{label}</span><small>{Math.floor(slot.duration/60)}h{slot.duration%60?` ${slot.duration%60}m`:''}</small><ChevronRight size={15}/></button>;
-            })}</div>
-            {preferredValid&&!matched&&<p className="calendar-no-match-note">No single available interval covers the preferred time. Other available times are listed above.</p>}
-          </div>
-        </article>;
-      })}
-    </div>}
-    {!availabilityLoading&&!availabilityError&&selectedDay&&suggestions.length===0&&<div className="calendar-no-suggestions"><CalendarDays/><b>No available rooms for this date</b><span>{counts.applicable===0?'No active facility has an operating schedule for this date.':'All applicable facilities are fully booked or unavailable.'} Select another date to explore other time slots.</span></div>}
+    {!availabilityLoading&&!availabilityError&&selectedDay&&hasStudentPreference&&<>
+      <div className="calendar-capacity-section-heading"><div><span className="eyebrow">SECTION A</span><h3>Recommended Rooms</h3><p>Rooms with enough registered capacity are shown first, starting with the smallest suitable capacity.</p></div><span>{suggestions.length} suitable</span></div>
+      {suggestions.length>0?renderSuggestionCards(suggestions,0,false):<div className="calendar-no-suggestions"><b>No rooms currently meet this capacity preference</b><span>Available rooms with insufficient or unconfigured capacity are listed separately below.</span></div>}
+    </>}
+    {!availabilityLoading&&!availabilityError&&selectedDay&&!hasStudentPreference&&suggestions.length>0&&renderSuggestionCards(suggestions,0,false)}
+    {!availabilityLoading&&!availabilityError&&selectedDay&&hasStudentPreference&&insufficientCapacityRooms.length>0&&<>
+      <div className="calendar-capacity-section-heading is-warning"><div><span className="eyebrow">SECTION B</span><h3>Other Available Rooms – Insufficient Capacity</h3><p>These rooms are available, but their registered capacity is below your requested group size.</p></div><span>{insufficientCapacityRooms.length} insufficient</span></div>
+      {renderSuggestionCards(insufficientCapacityRooms,suggestions.length,true)}
+    </>}
+    {!availabilityLoading&&!availabilityError&&selectedDay&&hasStudentPreference&&unconfiguredCapacityRooms.length>0&&<>
+      <div className="calendar-capacity-section-heading is-warning"><div><span className="eyebrow">CAPACITY CONFIGURATION</span><h3>Rooms With Unconfigured Capacity</h3><p>These rooms remain available, but cannot be recommended until their registered capacity is set.</p></div><span>{unconfiguredCapacityRooms.length} unconfigured</span></div>
+      {renderSuggestionCards(unconfiguredCapacityRooms,suggestions.length+insufficientCapacityRooms.length,false,true)}
+    </>}
+    {!availabilityLoading&&!availabilityError&&selectedDay&&suggestions.length===0&&(!hasStudentPreference||(!insufficientCapacityRooms.length&&!unconfiguredCapacityRooms.length))&&<div className="calendar-no-suggestions"><CalendarDays/><b>No available rooms for this date</b><span>{counts.applicable===0?'No active facility has an operating schedule for this date.':'All applicable facilities are fully booked or unavailable.'} Select another date to explore other time slots.</span></div>}
     {availabilityError&&!suggestions.length&&<div className="calendar-no-suggestions"><AlertTriangle/><b>Availability could not be confirmed</b><span>Room suggestions are hidden until the server can verify the latest schedules and reservations.</span></div>}
     {unavailableFacilities.length>0&&selectedDay&&<section className="calendar-unavailable-section"><button type="button" className="calendar-unavailable-toggle" onClick={()=>setShowUnavailable(value=>!value)} aria-expanded={showUnavailable}><span><b>Fully booked or unavailable facilities</b><small>{unavailableFacilities.length} facilities</small></span><ChevronDown size={18}/></button>{showUnavailable&&<div className="calendar-unavailable-list">{unavailableFacilities.map(room=><div key={room.id}><span>{room.name}</span><small>{room.building} · {room.availabilityStatus==='FULLY_BOOKED'?'Fully booked':room.scheduleConfigured===false?'Schedule not configured':statusText(room.availabilityStatus)}</small></div>)}</div>}</section>}
     <p className="calendar-refresh-note"><RefreshCw size={13}/> Availability refreshes automatically and is checked again by the server when you submit a reservation.</p>
   </div>;
-}
+});
 
 /* ============================================================
    RESERVATION REMINDER / TIMER
@@ -4085,13 +4149,13 @@ function EditModal({
             <input
               type="number"
               min="1"
-              max={String(reservation.facilityType||'').trim().toLowerCase()==='classroom'?55:undefined}
+              max={reservation.capacity!=null?Math.max(0,Number(reservation.capacity)-(String(user?.role||'').toLowerCase()==='teacher'?1:0)):undefined}
               step="1"
               inputMode="numeric"
               value={form.attendees}
               onChange={e=>set('attendees',e.target.value)}
             />
-            {String(reservation.facilityType||'').trim().toLowerCase()==='classroom' && <small className="field-help">Classroom capacity: 55 students.</small>}
+            {String(reservation.facilityType||'').trim().toLowerCase()==='classroom' && <small className="field-help">{reservation.capacity!=null?`Registered room capacity: ${reservation.capacity} people. The requesting teacher is included in the total.`:'Capacity has not been configured.'}</small>}
           </label>
 
 
@@ -4661,6 +4725,7 @@ export default function App(){
   const [weekly,setWeekly]=useState([]);
   const [loading,setLoading]=useState(false);
   const [error,setError]=useState('');
+  const loadInFlightRef=useRef(null);
   const [mobile,setMobile]=useState(false);
   const [sidebarCollapsed,setSidebarCollapsed]=useState(()=>{
     try{
@@ -4684,7 +4749,8 @@ export default function App(){
   },[]);
 
   const [booking,setBooking]=useState(null);
-  const openBooking=(room,date=null,timeSlot=null)=>setBooking({room,initialDate:date||localTodayISO(),initialTimeSlot:timeSlot||''});
+  const openBooking=useCallback((room,date=null,timeSlot=null)=>setBooking({room,initialDate:date||localTodayISO(),initialTimeSlot:timeSlot||''}),[]);
+  const clearCalendarInstructorSearch=useCallback(()=>setCalendarInstructorFocus(null),[]);
   const [editing,setEditing]=useState(null);
   const [notifications,setNotifications]=useState([]);
   const [unreadNotifications,setUnreadNotifications]=useState(0);
@@ -4925,38 +4991,32 @@ export default function App(){
   };
 
   const load=async({silent=false}={})=>{
-
-    if(!silent) setLoading(true);
-
-    try{
-
-      const [
-        r,
-        rs,
-        w
-      ]=await Promise.all([
-        api('/api/facilities'),
-        api('/api/reservations'),
-        api('/api/weekly-room-schedules')
-      ]);
-
-      setRooms(r);
-
-      setReservations(rs);
-      setWeekly(w);
-      setError('');
-      return true;
-
-    }catch(e){
-
-      setError(e.message||'Unable to load RÉROOM data.');
-      return false;
-
-    }finally{
-
-      if(!silent) setLoading(false);
-
-    }
+    // Event-stream, focus, and interval triggers can arrive together. Share one
+    // in-flight request instead of issuing overlapping full-data refreshes.
+    if(loadInFlightRef.current)return loadInFlightRef.current;
+    if(!silent)setLoading(true);
+    const request=(async()=>{
+      try{
+        const [r,rs,w]=await Promise.all([
+          api('/api/facilities'),
+          api('/api/reservations'),
+          api('/api/weekly-room-schedules')
+        ]);
+        setRooms(current=>sameData(current,r)?current:r);
+        setReservations(current=>sameData(current,rs)?current:rs);
+        setWeekly(current=>sameData(current,w)?current:w);
+        setError(current=>current?'':current);
+        return true;
+      }catch(e){
+        setError(current=>current===(e.message||'Unable to load RÉROOM data.')?current:(e.message||'Unable to load RÉROOM data.'));
+        return false;
+      }finally{
+        loadInFlightRef.current=null;
+        setLoading(false);
+      }
+    })();
+    loadInFlightRef.current=request;
+    return request;
   };
 
 
@@ -5356,7 +5416,7 @@ export default function App(){
         weekly={weekly}
         onBook={openBooking}
         focusInstructor={calendarInstructorFocus}
-        onClearInstructorSearch={()=>setCalendarInstructorFocus(null)}
+        onClearInstructorSearch={clearCalendarInstructorSearch}
       />
     );
 

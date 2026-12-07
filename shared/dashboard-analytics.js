@@ -166,3 +166,4 @@ export function computeAnalytics({ rooms = [], reservations = [], weekly = [] })
     }
   };
 }
+

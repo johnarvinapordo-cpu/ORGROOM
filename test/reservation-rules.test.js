@@ -21,8 +21,13 @@ test('PENDING and APPROVED reservations block; rejected/cancelled/expired do not
   for (const status of ['REJECTED', 'CANCELLED', 'EXPIRED']) assert.equal(isActiveReservationStatus(status), false);
 });
 test('approved reservation overlap is detected', () => assert.equal(reservationConflict(existing('APPROVED'), req('2026-12-03', 7, 615, 625)), true));
-test('capacity accepts valid classroom count up to 55', () => assert.equal(validateAttendeeCapacity({ attendees: 55, capacity: 100, isClassroom: true }).valid, true));
-test('capacity rejects classroom count above 55', () => assert.equal(validateAttendeeCapacity({ attendees: 56, isClassroom: true }).valid, false));
+test('capacity uses the registered database value for classrooms', () => { assert.equal(validateAttendeeCapacity({ attendees: 55, capacity: 55 }).valid, true); assert.equal(validateAttendeeCapacity({ attendees: 56, capacity: 60 }).valid, true); });
+test('capacity rejects attendee count above the registered classroom value', () => assert.equal(validateAttendeeCapacity({ attendees: 56, capacity: 55 }).valid, false));
+test('teacher student-count capacity checks include the requesting teacher', () => {
+  assert.equal(validateAttendeeCapacity({ attendees: 31, capacity: 55 }).valid, true);
+  assert.equal(validateAttendeeCapacity({ attendees: 31, capacity: 30 }).valid, false);
+  assert.equal(validateAttendeeCapacity({ attendees: 31, capacity: 25 }).valid, false);
+});
 test('capacity rejects count above actual non-classroom capacity', () => assert.equal(validateAttendeeCapacity({ attendees: 21, capacity: 20 }).valid, false));
 test('capacity rejects fractional, zero, and negative attendees', () => { for (const attendees of [0, -1, 1.5, 'x']) assert.equal(validateAttendeeCapacity({ attendees, capacity: 30 }).valid, false); });
 test('reservation interval enforces configured operating window', () => {

@@ -567,7 +567,6 @@ function profileFromUser(user) {
 }
 
 function mapFacility(row) {
-  const isClassroom = String(row.type || '').trim().toLowerCase() === 'classroom';
   return {
     id: Number(row.id),
     name: row.name,
@@ -575,7 +574,7 @@ function mapFacility(row) {
     buildingCode: row.building_code,
     floor: row.floor || '',
     locationDescription: row.location_description || '',
-    capacity: isClassroom ? 55 : (row.capacity == null ? null : Number(row.capacity)),
+    capacity: row.capacity == null ? null : Number(row.capacity),
     type: row.type,
     description: row.description || '',
     imageUrl: row.image_url || row.imageUrl || '',
@@ -1887,7 +1886,7 @@ app.post('/api/super-admin/facilities', async (req, res) => {
     const name=String(b.name||'').trim().slice(0,255), building=String(b.building||'').trim().slice(0,255), buildingCode=String(b.buildingCode||'').trim().slice(0,100), type=String(b.type||'').trim().slice(0,100);
     if (!name || !building || !buildingCode || !type) return res.status(400).json({message:'Room name, building, building code, and facility type are required.'});
     if (reason.length < 5) return res.status(400).json({message:'Provide a reason of at least five characters for facility creation.'});
-    let capacity = b.capacity === '' || b.capacity == null ? null : Number(b.capacity); if (type.toLowerCase()==='classroom') capacity=55;
+    let capacity = b.capacity === '' || b.capacity == null ? null : Number(b.capacity);
     if (capacity!==null && (!Number.isInteger(capacity)||capacity<1||capacity>10000)) return res.status(400).json({message:'Capacity must be blank or a whole number from 1 to 10,000.'});
     const status=String(b.status||'AVAILABLE').toUpperCase(); if(!['AVAILABLE','MAINTENANCE','INACTIVE','CLOSED','DISABLED','UNAVAILABLE'].includes(status))return res.status(400).json({message:'Choose a valid facility status.'});
     const imageUrl=String(b.imageUrl||'').trim().slice(0,1000); if(imageUrl){try{const u=new URL(imageUrl);if(!['http:','https:'].includes(u.protocol))throw Error();}catch{return res.status(400).json({message:'Facility image must be a valid HTTP or HTTPS URL.'});}}
@@ -1942,8 +1941,7 @@ app.patch('/api/super-admin/facilities/:id', async (req, res) => {
     const description = String(req.body.description ?? current.description ?? '').trim().slice(0, 5000);
     const capacityValue = req.body.capacity === undefined ? current.capacity : req.body.capacity;
     let capacity = capacityValue === '' || capacityValue == null ? null : Number(capacityValue);
-    const isClassroom = type.toLowerCase() === 'classroom';
-    if (isClassroom) capacity = 55;
+
     const status = String(req.body.status ?? current.status ?? 'AVAILABLE').toUpperCase();
     const imageUrl = String(req.body.imageUrl ?? current.image_url ?? '').trim().slice(0, 1000);
     const statusValues = ['AVAILABLE','MAINTENANCE','INACTIVE','CLOSED','DISABLED','UNAVAILABLE'];
@@ -2619,7 +2617,7 @@ app.get('/api/search',async(req,res)=>{
     const rooms=roomMatches.map(facility=>({
       id:Number(facility.id),type:'room',title:facility.name,description:facility.building,
       roomName:facility.name,building:facility.building,facilityType:facility.type,imageUrl:facility.image_url || '',
-      capacity:String(facility.type||'').trim().toLowerCase()==='classroom'?55:(facility.capacity==null?null:Number(facility.capacity)),availabilityStatus:availabilityByFacility.get(Number(facility.id))||'UNKNOWN'
+      capacity:facility.capacity==null?null:Number(facility.capacity),availabilityStatus:availabilityByFacility.get(Number(facility.id))||'UNKNOWN'
     }));
 
     let availableFacilities=[];
@@ -2628,7 +2626,7 @@ app.get('/api/search',async(req,res)=>{
     }
     const availableRooms=availableFacilities.map(facility=>({
       id:Number(facility.id),type:'available_room',title:facility.name,description:`${facility.building}${facility.capacity?` · ${facility.capacity} ${String(facility.type||'').trim().toLowerCase()==='classroom'?'students':'seats'}`:''}`,
-      roomName:facility.name,building:facility.building,facilityType:facility.type,imageUrl:facility.image_url || '',capacity:String(facility.type||'').trim().toLowerCase()==='classroom'?55:(facility.capacity==null?null:Number(facility.capacity)),availabilityStatus:'AVAILABLE'
+      roomName:facility.name,building:facility.building,facilityType:facility.type,imageUrl:facility.image_url || '',capacity:facility.capacity==null?null:Number(facility.capacity),availabilityStatus:'AVAILABLE'
     }));
 
     // Instructor names are part of the school timetable already available to
