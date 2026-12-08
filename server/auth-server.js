@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { canAccessTeacherSupportInbox, canAccessTeacherConversation, canUseTeacherAdminChat } from '../shared/chat-permissions.js';
 import express from 'express';
 import cors from 'cors';
 import crypto from 'crypto';
@@ -567,6 +568,7 @@ function profileFromUser(user) {
 }
 
 function mapFacility(row) {
+  const isClassroom = String(row.type || '').trim().toLowerCase() === 'classroom';
   return {
     id: Number(row.id),
     name: row.name,
@@ -574,7 +576,7 @@ function mapFacility(row) {
     buildingCode: row.building_code,
     floor: row.floor || '',
     locationDescription: row.location_description || '',
-    capacity: row.capacity == null ? null : Number(row.capacity),
+    capacity: isClassroom ? 55 : (row.capacity == null ? null : Number(row.capacity)),
     type: row.type,
     description: row.description || '',
     imageUrl: row.image_url || row.imageUrl || '',
@@ -1886,7 +1888,7 @@ app.post('/api/super-admin/facilities', async (req, res) => {
     const name=String(b.name||'').trim().slice(0,255), building=String(b.building||'').trim().slice(0,255), buildingCode=String(b.buildingCode||'').trim().slice(0,100), type=String(b.type||'').trim().slice(0,100);
     if (!name || !building || !buildingCode || !type) return res.status(400).json({message:'Room name, building, building code, and facility type are required.'});
     if (reason.length < 5) return res.status(400).json({message:'Provide a reason of at least five characters for facility creation.'});
-    let capacity = b.capacity === '' || b.capacity == null ? null : Number(b.capacity);
+    let capacity = b.capacity === '' || b.capacity == null ? null : Number(b.capacity); if (type.toLowerCase()==='classroom') capacity=55;
     if (capacity!==null && (!Number.isInteger(capacity)||capacity<1||capacity>10000)) return res.status(400).json({message:'Capacity must be blank or a whole number from 1 to 10,000.'});
     const status=String(b.status||'AVAILABLE').toUpperCase(); if(!['AVAILABLE','MAINTENANCE','INACTIVE','CLOSED','DISABLED','UNAVAILABLE'].includes(status))return res.status(400).json({message:'Choose a valid facility status.'});
     const imageUrl=String(b.imageUrl||'').trim().slice(0,1000); if(imageUrl){try{const u=new URL(imageUrl);if(!['http:','https:'].includes(u.protocol))throw Error();}catch{return res.status(400).json({message:'Facility image must be a valid HTTP or HTTPS URL.'});}}
@@ -1941,7 +1943,8 @@ app.patch('/api/super-admin/facilities/:id', async (req, res) => {
     const description = String(req.body.description ?? current.description ?? '').trim().slice(0, 5000);
     const capacityValue = req.body.capacity === undefined ? current.capacity : req.body.capacity;
     let capacity = capacityValue === '' || capacityValue == null ? null : Number(capacityValue);
-
+    const isClassroom = type.toLowerCase() === 'classroom';
+    if (isClassroom) capacity = 55;
     const status = String(req.body.status ?? current.status ?? 'AVAILABLE').toUpperCase();
     const imageUrl = String(req.body.imageUrl ?? current.image_url ?? '').trim().slice(0, 1000);
     const statusValues = ['AVAILABLE','MAINTENANCE','INACTIVE','CLOSED','DISABLED','UNAVAILABLE'];
@@ -2078,13 +2081,15 @@ app.post('/api/super-admin/reservations/:id/override', async (req, res) => {
 const chatSendTimes = new Map();
 const CHAT_MESSAGE_MAX_LENGTH = 4000;
 const CHAT_SEND_INTERVAL_MS = 700;
+const isChatAdminRole = role => canAccessTeacherSupportInbox(role);
+const isChatTeacherRole = role => normalizeRole(role) === 'TEACHER';
 function chatConversationId(value){
   if(!/^\d+$/.test(String(value||'')))return null;
   const id=Number(value);
   return Number.isSafeInteger(id)&&id>0?id:null;
 }
 async function chatUnreadCount(conversationId,user){
-  const admin=isAdminRole(user.role);
+  const admin=isChatAdminRole(user.role);
   const rows=await dbQuery(`
     SELECT COUNT(*) AS count
     FROM orgroom_chat_messages m
@@ -2101,7 +2106,7 @@ async function chatConversationForUser(conversationId,user){
   const rows=await dbQuery('SELECT * FROM orgroom_chat_conversations WHERE id=? LIMIT 1',[conversationId]);
   const conversation=rows[0];
   if(!conversation)return null;
-  if(!isAdminRole(user.role)&&Number(conversation.teacher_user_id)!==Number(user.id))return null;
+  if(!canAccessTeacherConversation(user.role,user.id,conversation.teacher_user_id))return null;
   return conversation;
 }
 async function ensureTeacherConversation(user){
@@ -2111,10 +2116,10 @@ async function ensureTeacherConversation(user){
 }
 async function createChatNotifications(conversation,message,sender){
   try{
-    const recipients=isAdminRole(sender.role)
-      ? await dbQuery("SELECT id,name FROM users WHERE LOWER(role) IN ('admin','super_admin') AND is_active=1 AND is_verified=1 AND id<>?",[Number(sender.id)])
-      : await dbQuery("SELECT id,name FROM users WHERE LOWER(role) IN ('admin','super_admin') AND is_active=1 AND is_verified=1 ORDER BY id");
-    if(isAdminRole(sender.role)){
+    const recipients=isChatAdminRole(sender.role)
+      ? await dbQuery("SELECT id,name FROM users WHERE LOWER(role)='admin' AND is_active=1 AND is_verified=1 AND id<>?",[Number(sender.id)])
+      : await dbQuery("SELECT id,name FROM users WHERE LOWER(role)='admin' AND is_active=1 AND is_verified=1 ORDER BY id");
+    if(isChatAdminRole(sender.role)){
       const teacherId=Number(conversation.teacher_user_id);
       if(teacherId){
         const teacher=(await dbQuery('SELECT id FROM users WHERE id=? AND is_active=1',[teacherId]))[0];
@@ -2122,7 +2127,7 @@ async function createChatNotifications(conversation,message,sender){
       }
     }
     const preview=String(message.message_text||'').replace(/\s+/g,' ').slice(0,180);
-    const title=isAdminRole(sender.role)?'New Admin reply':'New message from Teacher';
+    const title=isChatAdminRole(sender.role)?'New Admin reply':'New message from Teacher';
     const messageText=`${sender.name||'RÉROOM user'}: ${preview}`;
     for(const recipient of recipients){
       await dbQuery(
@@ -2141,8 +2146,8 @@ async function createChatNotifications(conversation,message,sender){
 app.get('/api/chat/conversation',async(req,res)=>{
   try{
     const user=await requireAuth(req,res);if(!user)return;
-    if(isAdminRole(user.role))return res.status(403).json({message:'Use the shared Admin inbox.'});
-    if(normalizeRole(user.role)!=='TEACHER')return res.status(403).json({message:'Teacher messaging access is required.'});
+    if(isChatAdminRole(user.role))return res.status(403).json({message:'Use the shared Admin inbox.'});
+    if(!isChatTeacherRole(user.role))return res.status(403).json({message:'Teacher messaging access is required.'});
     const rows=await dbQuery(`
       SELECT c.*,u.name AS teacher_name,
         (SELECT m.id FROM orgroom_chat_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message_id,
@@ -2166,7 +2171,7 @@ app.get('/api/chat/conversation',async(req,res)=>{
 app.post('/api/chat/conversation',async(req,res)=>{
   try{
     const user=await requireAuth(req,res);if(!user)return;
-    if(normalizeRole(user.role)!=='TEACHER')return res.status(403).json({message:'Only Teachers can start a Teacher-to-Admin conversation.'});
+    if(!isChatTeacherRole(user.role))return res.status(403).json({message:'Only Teachers can start a Teacher-to-Admin conversation.'});
     const conversation=await ensureTeacherConversation(user);
     if(!conversation)return res.status(500).json({message:'Unable to create your conversation.'});
     res.json({conversation:{id:Number(conversation.id),teacherName:user.name,updatedAt:toUtcIso(conversation.updated_at)}});
@@ -2175,7 +2180,8 @@ app.post('/api/chat/conversation',async(req,res)=>{
 
 app.get('/api/chat/inbox',async(req,res)=>{
   try{
-    const user=await requireAdminAuth(req,res);if(!user)return;
+    const user=await requireAuth(req,res);if(!user)return;
+    if(!isChatAdminRole(user.role))return res.status(403).json({message:'Only Admin accounts can access the Teacher Support Inbox.'});
     const rows=await dbQuery(`
       SELECT c.id,c.teacher_user_id,c.created_at,c.updated_at,u.name AS teacher_name,u.email AS teacher_email,
         (SELECT m.message_text FROM orgroom_chat_messages m WHERE m.conversation_id=c.id ORDER BY m.id DESC LIMIT 1) AS last_message,
@@ -2200,7 +2206,7 @@ app.get('/api/chat/inbox',async(req,res)=>{
 app.get('/api/chat/conversations/:id/messages',async(req,res)=>{
   try{
     const user=await requireAuth(req,res);if(!user)return;
-    if(!isAdminRole(user.role)&&normalizeRole(user.role)!=='TEACHER')return res.status(403).json({message:'Messaging access is required.'});
+    if(!canUseTeacherAdminChat(user.role))return res.status(403).json({message:'Messaging access is required.'});
     const id=chatConversationId(req.params.id);if(!id)return res.status(400).json({message:'Invalid conversation.'});
     const conversation=await chatConversationForUser(id,user);if(!conversation)return res.status(404).json({message:'Conversation not found.'});
     const rows=await dbQuery(`
@@ -2216,10 +2222,10 @@ app.get('/api/chat/conversations/:id/messages',async(req,res)=>{
 app.post('/api/chat/conversations/:id/messages',async(req,res)=>{
   try{
     const user=await requireAuth(req,res);if(!user)return;
-    if(!isAdminRole(user.role)&&normalizeRole(user.role)!=='TEACHER')return res.status(403).json({message:'Messaging access is required.'});
+    if(!canUseTeacherAdminChat(user.role))return res.status(403).json({message:'Messaging access is required.'});
     const id=chatConversationId(req.params.id);if(!id)return res.status(400).json({message:'Invalid conversation.'});
     const conversation=await chatConversationForUser(id,user);if(!conversation)return res.status(404).json({message:'Conversation not found.'});
-    if(!isAdminRole(user.role)&&normalizeRole(user.role)!=='TEACHER')return res.status(403).json({message:'You cannot send messages.'});
+    if(!canUseTeacherAdminChat(user.role))return res.status(403).json({message:'You cannot send messages.'});
     const text=String(req.body?.message||'').trim();
     if(!text)return res.status(400).json({message:'Enter a message before sending.'});
     if(text.length>CHAT_MESSAGE_MAX_LENGTH)return res.status(400).json({message:`Messages must be ${CHAT_MESSAGE_MAX_LENGTH} characters or fewer.`});
@@ -2239,7 +2245,7 @@ app.post('/api/chat/conversations/:id/messages',async(req,res)=>{
 app.post('/api/chat/conversations/:id/read',async(req,res)=>{
   try{
     const user=await requireAuth(req,res);if(!user)return;
-    if(!isAdminRole(user.role)&&normalizeRole(user.role)!=='TEACHER')return res.status(403).json({message:'Messaging access is required.'});
+    if(!canUseTeacherAdminChat(user.role))return res.status(403).json({message:'Messaging access is required.'});
     const id=chatConversationId(req.params.id);if(!id)return res.status(400).json({message:'Invalid conversation.'});
     const conversation=await chatConversationForUser(id,user);if(!conversation)return res.status(404).json({message:'Conversation not found.'});
     const requestedReadId=Number(req.body?.lastReadMessageId);
@@ -2617,7 +2623,7 @@ app.get('/api/search',async(req,res)=>{
     const rooms=roomMatches.map(facility=>({
       id:Number(facility.id),type:'room',title:facility.name,description:facility.building,
       roomName:facility.name,building:facility.building,facilityType:facility.type,imageUrl:facility.image_url || '',
-      capacity:facility.capacity==null?null:Number(facility.capacity),availabilityStatus:availabilityByFacility.get(Number(facility.id))||'UNKNOWN'
+      capacity:String(facility.type||'').trim().toLowerCase()==='classroom'?55:(facility.capacity==null?null:Number(facility.capacity)),availabilityStatus:availabilityByFacility.get(Number(facility.id))||'UNKNOWN'
     }));
 
     let availableFacilities=[];
@@ -2626,7 +2632,7 @@ app.get('/api/search',async(req,res)=>{
     }
     const availableRooms=availableFacilities.map(facility=>({
       id:Number(facility.id),type:'available_room',title:facility.name,description:`${facility.building}${facility.capacity?` · ${facility.capacity} ${String(facility.type||'').trim().toLowerCase()==='classroom'?'students':'seats'}`:''}`,
-      roomName:facility.name,building:facility.building,facilityType:facility.type,imageUrl:facility.image_url || '',capacity:facility.capacity==null?null:Number(facility.capacity),availabilityStatus:'AVAILABLE'
+      roomName:facility.name,building:facility.building,facilityType:facility.type,imageUrl:facility.image_url || '',capacity:String(facility.type||'').trim().toLowerCase()==='classroom'?55:(facility.capacity==null?null:Number(facility.capacity)),availabilityStatus:'AVAILABLE'
     }));
 
     // Instructor names are part of the school timetable already available to

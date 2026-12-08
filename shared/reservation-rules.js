@@ -36,12 +36,12 @@ export function reservationConflict(existing, requested) {
   return intervalsOverlap(existing.start, existing.end, requested.start, requested.end);
 }
 
-export function validateAttendeeCapacity({ attendees, capacity }) {
+export function validateAttendeeCapacity({ attendees, capacity, isClassroom = false }) {
   const count = Number(attendees);
   if (!Number.isInteger(count) || count < 1) {
-    return { valid: false, message: 'Enter a whole number of attendees greater than zero.' };
+    return { valid: false, message: isClassroom ? 'Enter a whole number of students from 1 to 55.' : 'Enter a whole number of attendees greater than zero.' };
   }
-  const max = capacity == null || !Number.isFinite(Number(capacity)) || Number(capacity) <= 0 ? null : Number(capacity);
+  const max = isClassroom ? 55 : (capacity == null || Number(capacity) <= 0 ? null : Number(capacity));
   if (max != null && count > max) return { valid: false, message: `The selected facility capacity is ${max}.` };
   return { valid: true, count };
 }

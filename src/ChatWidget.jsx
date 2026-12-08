@@ -6,7 +6,7 @@ function shortTime(value){ return formatManilaTime(value); }
 function fullTime(value){ return formatManilaDateTime(value); }
 
 export default function ChatWidget({api,user,theme='light',open,onOpenChange,selectedConversationId,onSelectConversation}){
-  const isAdmin=['ADMIN','SUPER_ADMIN'].includes(String(user?.role||'').toUpperCase());
+  const isAdmin=String(user?.role||'').toUpperCase()==='ADMIN';
   const [inbox,setInbox]=useState([]);
   const [teacherConversation,setTeacherConversation]=useState(null);
   const [messages,setMessages]=useState([]);
@@ -255,7 +255,7 @@ export default function ChatWidget({api,user,theme='light',open,onOpenChange,sel
                 {loading&&!messages.length?<div className="orgchat-loading">Loading conversation…</div>:!selectedId?<div className="orgchat-empty"><MessageCircle size={30}/><b>Select a Teacher conversation</b><span>Incoming Teacher messages will appear in this shared inbox.</span></div>:!messages.length?<div className="orgchat-empty"><MessageCircle size={30}/><b>Start the conversation</b><span>Send a message to the RÉROOM Admin team.</span></div>:messages.map(m=>{
                   const mine=Number(m.senderId)===Number(user.id);
                   return <div key={m.id} className={`orgchat-message-row ${mine?'mine':'theirs'}`}>
-                    {!mine&&<small className="orgchat-sender">{m.senderName}</small>}
+                    <small className="orgchat-sender">{m.senderName || 'Former account'} · {String(m.senderRole||'FORMER_ACCOUNT').replaceAll('_',' ')}</small>
                     <div className="orgchat-bubble">{m.text}</div>
                     <time>{shortTime(m.createdAt)}{mine&&isAdmin?' · Sent':''}</time>
                   </div>;

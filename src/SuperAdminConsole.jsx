@@ -174,7 +174,7 @@ export default function SuperAdminConsole({ api, initialSection = 'overview' }) 
 
   const startNewFacility = () => {
     setCreatingFacility(true); setSelectedFacility(null); setFacilityReason('');
-    setFacilityForm({ name:'', building:'', buildingCode:'', floor:'', locationDescription:'', type:'Classroom', description:'', capacity:'', status:'AVAILABLE', imageUrl:'', amenities:'' });
+    setFacilityForm({ name:'', building:'', buildingCode:'', floor:'', locationDescription:'', type:'Classroom', description:'', capacity:55, status:'AVAILABLE', imageUrl:'', amenities:'' });
   };
 
   const saveFacility = async event => {
@@ -185,7 +185,7 @@ export default function SuperAdminConsole({ api, initialSection = 'overview' }) 
     }
     setSaving(true); setError(''); setNotice('');
     try {
-      const payload = { ...facilityForm, capacity: facilityForm.capacity, amenities: String(facilityForm.amenities || '').split(',').map(x => x.trim()).filter(Boolean), reason: facilityReason };
+      const payload = { ...facilityForm, capacity: String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 55 : facilityForm.capacity, amenities: String(facilityForm.amenities || '').split(',').map(x => x.trim()).filter(Boolean), reason: facilityReason };
       if (creatingFacility) await api('/api/super-admin/facilities', { method:'POST', body:JSON.stringify(payload) });
       else await api(`/api/super-admin/facilities/${selectedFacility}`, { method:'PATCH', body:JSON.stringify(payload) });
       setNotice(creatingFacility ? 'Facility created and saved to the database.' : 'Facility details updated. The original facility record was preserved.');
@@ -365,17 +365,17 @@ export default function SuperAdminConsole({ api, initialSection = 'overview' }) 
           <label>Location description<input value={facilityForm.locationDescription} onChange={e => setFacilityForm(v => ({ ...v, locationDescription: e.target.value }))} placeholder="e.g. Near Canteen"/></label>
           <label>Facility type<input required value={facilityForm.type} onChange={e => setFacilityForm(v => ({ ...v, type: e.target.value }))}/></label>
           <label>
-            {String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 'Registered student capacity' : 'Capacity'}
+            {String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 'Maximum student capacity' : 'Capacity'}
             <input
               type="number"
               min="1"
-              max={10000}
+              max={String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 55 : 10000}
               step="1"
-              value={facilityForm.capacity}
-              
+              value={String(facilityForm.type || '').trim().toLowerCase() === 'classroom' ? 55 : facilityForm.capacity}
+              disabled={String(facilityForm.type || '').trim().toLowerCase() === 'classroom'}
               onChange={e => setFacilityForm(v => ({ ...v, capacity: e.target.value }))}
             />
-            <small>Enter the registered capacity for this facility. Leave blank if it has not been configured.</small>
+            {String(facilityForm.type || '').trim().toLowerCase() === 'classroom' && <small>Classrooms have a fixed maximum of 55 students.</small>}
           </label>
           <label>Status<select value={facilityForm.status} onChange={e => setFacilityForm(v => ({ ...v, status: e.target.value }))}><option>AVAILABLE</option><option>MAINTENANCE</option><option>INACTIVE</option><option>CLOSED</option><option>UNAVAILABLE</option></select></label>
           <label className="sa-form-wide">Image URL<input type="url" value={facilityForm.imageUrl} onChange={e => setFacilityForm(v => ({ ...v, imageUrl: e.target.value }))}/></label>

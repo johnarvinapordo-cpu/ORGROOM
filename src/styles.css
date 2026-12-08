@@ -9433,30 +9433,3 @@ html:not(.dark-mode) .auth-card .link-button {
 .smart-room-best-label,.smart-room-selected-label{font-size:.68rem;font-weight:800;white-space:nowrap;border-radius:999px;padding:5px 8px;background:#e5efff;color:#1d4ed8}
 .smart-room-selected-label{background:#e7f7ee;color:#167345}
 @media(max-width:640px){.smart-room-option{align-items:flex-start;flex-wrap:wrap}.smart-room-option-meta{text-align:left}.smart-room-heading{flex-direction:column}}
-
-
-/* RÉROOM Room Calendar: paired time and student-capacity preferences */
-.calendar-preference-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:20px 0}
-.calendar-preference-grid .calendar-preferred-filter{min-width:0;margin:0;height:100%;grid-template-columns:minmax(0,1fr) auto}
-.calendar-capacity-details{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 12px;padding:10px 11px;border:1px solid var(--border,#dfe6f0);border-radius:10px;background:var(--surface-muted,#f6f8fc);color:var(--muted,#77849a);font-size:11px}
-.calendar-capacity-details span{display:grid;gap:3px}
-.calendar-capacity-details b{color:var(--text,#26344b);font-size:12px}
-.calendar-capacity-section-heading{display:flex;justify-content:space-between;align-items:end;gap:12px;margin:24px 0 13px}
-.calendar-capacity-section-heading h3{margin:4px 0;color:var(--text,#26344b)}
-.calendar-capacity-section-heading p{margin:0;color:var(--muted,#77849a);font-size:12px}
-.calendar-capacity-section-heading>span{flex:none;padding:6px 10px;border-radius:999px;background:rgba(52,120,246,.09);color:#3478f6;font-size:11px;font-weight:800}
-.calendar-capacity-section-heading.is-warning{margin-top:30px;padding-top:18px;border-top:1px solid var(--border,#dfe6f0)}
-.calendar-capacity-section-heading.is-warning>span{background:rgba(190,112,29,.12);color:#b66a1c}
-.calendar-suggestion-card.is-insufficient-capacity{border-color:rgba(190,112,29,.45)}
-.calendar-capacity-warning{display:flex;align-items:flex-start;gap:7px;margin:0 0 12px;padding:10px 11px;border-radius:10px;background:rgba(190,112,29,.12);color:#a65d13;font-size:11px;font-weight:700;line-height:1.5}
-.calendar-capacity-warning svg{flex:none;margin-top:1px}
-.calendar-capacity-unconfigured{margin:22px 0;padding:15px;border:1px dashed var(--border,#dfe6f0);border-radius:13px;background:var(--surface,#fff)}
-.calendar-capacity-unconfigured h3{margin:0 0 5px;color:var(--text,#26344b);font-size:15px}
-.calendar-capacity-unconfigured p{margin:0 0 10px;color:var(--muted,#77849a);font-size:12px}
-.calendar-capacity-unconfigured>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}
-.calendar-capacity-unconfigured>div>span{padding:8px 10px;border-radius:8px;background:var(--surface-muted,#f6f8fc);color:var(--muted,#77849a);font-size:11px}
-@media(max-width:900px){.calendar-preference-grid{grid-template-columns:1fr}}
-@media(max-width:760px){.calendar-preference-grid .calendar-preferred-filter{grid-template-columns:1fr}.calendar-capacity-section-heading{align-items:start;flex-direction:column}.calendar-capacity-unconfigured>div{grid-template-columns:1fr}}
-
-.calendar-capacity-warning.is-unconfigured{background:rgba(52,120,246,.10);color:var(--accent,#3478f6)}
-.calendar-suggestion-card.is-capacity-unconfigured{border-style:dashed}
