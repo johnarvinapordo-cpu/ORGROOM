@@ -2969,6 +2969,7 @@ const visualBlocks = scheduleError
 function Calendar({
   rooms,
   reservations,
+  user,
   weekly,
   onBook,
   focusInstructor=null,
@@ -2985,6 +2986,10 @@ function Calendar({
   const [availabilityError,setAvailabilityError]=useState('');
   const [preferredStart,setPreferredStart]=useState('');
   const [preferredEnd,setPreferredEnd]=useState('');
+  const [studentCount,setStudentCount]=useState('');
+  const [calendarRecommendations,setCalendarRecommendations]=useState([]);
+  const [calendarRecommendationLoading,setCalendarRecommendationLoading]=useState(false);
+  const [calendarRecommendationError,setCalendarRecommendationError]=useState('');
   const [showUnavailable,setShowUnavailable]=useState(false);
   const [availabilityRetry,setAvailabilityRetry]=useState(0);
   const selectedISO=toISO(selectedDate);
@@ -3031,6 +3036,20 @@ function Calendar({
   };
   const preferredValid=Boolean(preferredStart&&preferredEnd&&parseClock(preferredEnd)>parseClock(preferredStart));
   const preferredPartial=Boolean(preferredStart||preferredEnd)&&!preferredValid;
+  const recommendationCount=studentCount.trim()===''?NaN:Number(studentCount);
+  const recommendationInputsValid=Number.isInteger(recommendationCount)&&recommendationCount>=0&&preferredValid;
+  useEffect(()=>{
+    if(!recommendationInputsValid){setCalendarRecommendations([]);setCalendarRecommendationError('');setCalendarRecommendationLoading(false);return;}
+    let cancelled=false;
+    setCalendarRecommendationLoading(true);
+    setCalendarRecommendationError('');
+    const timeSlot=`${preferredStart} - ${preferredEnd}`;
+    api(`/api/room-recommendations?date=${encodeURIComponent(selectedISO)}&timeSlot=${encodeURIComponent(timeSlot)}&students=${encodeURIComponent(recommendationCount)}`)
+      .then(data=>{if(!cancelled)setCalendarRecommendations(Array.isArray(data.recommendations)?data.recommendations:[]);})
+      .catch(error=>{if(!cancelled){setCalendarRecommendations([]);setCalendarRecommendationError(error.message||'Unable to load room recommendations.');}})
+      .finally(()=>{if(!cancelled)setCalendarRecommendationLoading(false);});
+    return()=>{cancelled=true;};
+  },[recommendationInputsValid,recommendationCount,preferredStart,preferredEnd,selectedISO,user?.role]);
   const suggestions=availableFacilities.map(room=>{
     const slots=room.availableSlots||[];
     const matchingSlots=preferredValid?slots.filter(slot=>slot.start<=parseClock(preferredStart)&&slot.end>=parseClock(preferredEnd)):slots;
@@ -3088,8 +3107,11 @@ function Calendar({
     <div className="selected-date-banner"><div><span className="eyebrow">SELECTED DATE</span><strong>{displayDate}</strong></div><div className="selected-date-stats"><span><b>{counts.available}</b> available</span><span><b>{counts.partial}</b> partial</span><span><b>{counts.full}</b> full</span></div></div>
     <section className="calendar-preferred-filter">
       <div><span className="eyebrow">OPTIONAL TIME PREFERENCE</span><h3>Find a room for a specific time</h3><p>Rooms that can accommodate the entire requested period appear first. Other available rooms remain visible.</p></div>
-      <div className="calendar-preferred-controls"><label>Preferred start<input type="time" value={preferredStart} onChange={event=>setPreferredStart(event.target.value)}/></label><label>Preferred end<input type="time" value={preferredEnd} onChange={event=>setPreferredEnd(event.target.value)}/></label>{(preferredStart||preferredEnd)&&<button type="button" className="text-btn" onClick={clearPreferred}><X size={15}/> Clear filter</button>}</div>
+      <div className="calendar-preferred-controls calendar-smart-controls"><label>Number of students<input type="number" min="0" max="10000" step="1" inputMode="numeric" placeholder="e.g. 35" value={studentCount} onChange={event=>setStudentCount(event.target.value)}/></label><label>Preferred start<input type="time" value={preferredStart} onChange={event=>setPreferredStart(event.target.value)}/></label><label>Preferred end<input type="time" value={preferredEnd} onChange={event=>setPreferredEnd(event.target.value)}/></label>{(preferredStart||preferredEnd||studentCount)&&<button type="button" className="text-btn" onClick={()=>{clearPreferred();setStudentCount('');setCalendarRecommendations([]);}}><X size={15}/> Clear</button>}</div>
       {preferredPartial&&<div className="calendar-filter-hint" role="status">Enter both a preferred start and end time, with the end later than the start.</div>}
+      {studentCount!==''&&!Number.isInteger(recommendationCount)&&<div className="calendar-filter-hint" role="status">Enter a whole number of students.</div>}
+      {studentCount!==''&&recommendationCount<0&&<div className="calendar-filter-hint" role="status">Student count cannot be negative.</div>}
+      {recommendationInputsValid&&<div className="calendar-smart-results" aria-live="polite"><div className="calendar-smart-results-heading"><div><span className="eyebrow">SMART ROOM RECOMMENDATION</span><strong>Suitable rooms for {recommendationCount} students{String(user?.role||'').toLowerCase()==='teacher'?' + 1 Teacher':''}</strong><small>Based on room capacity, the selected date, schedules, and existing reservations.</small></div>{calendarRecommendationLoading&&<span className="field-help">Checking availability…</span>}</div>{calendarRecommendationError&&<p className="calendar-filter-hint" role="alert">{calendarRecommendationError}</p>}{!calendarRecommendationLoading&&!calendarRecommendationError&&calendarRecommendations.length===0&&<p className="field-help">No suitable available rooms found for this date and time.</p>}<div className="calendar-smart-room-list">{calendarRecommendations.map((item,index)=><article className={`calendar-smart-room ${item.recommended?'best-fit':''}`} key={item.id}><div><b>{item.name}</b><small>{item.building} · Capacity: {item.capacity} · {item.availableSeats} seats remaining</small></div>{item.recommended&&<span className="calendar-smart-best">Best fit</span>}<button type="button" className="outline-btn" onClick={()=>onBook({...item,type:item.type||'Facility'},selectedISO,`${preferredStart} - ${preferredEnd}`)}>Choose room <ChevronRight size={14}/></button></article>)}</div></div>}
     </section>
     <div className="calendar-facilities-heading"><div><span className="eyebrow">ROOM SUGGESTIONS</span><h3>Available Rooms for {selectedDate.toLocaleDateString('en-US',{month:'long',day:'numeric',year:'numeric',timeZone:'UTC'})}</h3><p>Choose an available time slot to continue in the existing reservation form.</p></div><span className="calendar-result-count">{suggestions.length} available {suggestions.length===1?'facility':'facilities'}</span></div>
     {!availabilityLoading&&!availabilityError&&selectedDay&&suggestions.length>0&&<div className="calendar-suggestion-grid">
@@ -5354,6 +5376,7 @@ export default function App(){
         rooms={rooms}
         reservations={reservations}
         weekly={weekly}
+        user={user}
         onBook={openBooking}
         focusInstructor={calendarInstructorFocus}
         onClearInstructorSearch={()=>setCalendarInstructorFocus(null)}

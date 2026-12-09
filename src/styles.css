@@ -9433,3 +9433,22 @@ html:not(.dark-mode) .auth-card .link-button {
 .smart-room-best-label,.smart-room-selected-label{font-size:.68rem;font-weight:800;white-space:nowrap;border-radius:999px;padding:5px 8px;background:#e5efff;color:#1d4ed8}
 .smart-room-selected-label{background:#e7f7ee;color:#167345}
 @media(max-width:640px){.smart-room-option{align-items:flex-start;flex-wrap:wrap}.smart-room-option-meta{text-align:left}.smart-room-heading{flex-direction:column}}
+
+/* Calendar smart room finder: student count and preferred time in one compact panel. */
+.calendar-smart-controls{justify-content:flex-end}
+.calendar-smart-controls label:first-child input{width:150px}
+.calendar-smart-results{grid-column:1/-1;margin-top:2px;padding-top:14px;border-top:1px solid var(--border,#dfe6f0)}
+.calendar-smart-results-heading{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px}
+.calendar-smart-results-heading>div{display:grid;gap:3px}
+.calendar-smart-results-heading strong{font-size:14px;color:var(--text,#26344b)}
+.calendar-smart-results-heading small{font-size:11px;color:var(--muted,#77849a)}
+.calendar-smart-room-list{display:grid;gap:8px}
+.calendar-smart-room{display:flex;align-items:center;gap:12px;padding:10px 12px;border:1px solid var(--border,#dfe6f0);border-radius:11px;background:var(--surface,#fff)}
+.calendar-smart-room.best-fit{border-color:rgba(52,120,246,.5);background:rgba(52,120,246,.045)}
+.calendar-smart-room>div{display:grid;gap:3px;min-width:0;flex:1}
+.calendar-smart-room>div b{font-size:13px;color:var(--text,#26344b)}
+.calendar-smart-room>div small{font-size:11px;color:var(--muted,#77849a)}
+.calendar-smart-best{white-space:nowrap;padding:4px 7px;border-radius:999px;background:rgba(52,120,246,.1);color:#3478f6;font-size:10px;font-weight:800}
+.calendar-smart-room .outline-btn{white-space:nowrap;min-height:34px;padding:7px 10px;font-size:11px}
+.app-shell.dark-mode .calendar-smart-room{background:var(--surface,#14243d);border-color:var(--border,#2a3d5a)}
+@media(max-width:760px){.calendar-smart-controls{align-items:stretch}.calendar-smart-controls label:first-child input{width:100%}.calendar-smart-room{align-items:flex-start;flex-wrap:wrap}.calendar-smart-room>div{flex-basis:100%}.calendar-smart-room .outline-btn{margin-left:auto}}

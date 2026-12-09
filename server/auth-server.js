@@ -2764,7 +2764,8 @@ app.get('/api/room-recommendations', async (req, res) => {
     if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
       return res.status(400).json({ message: 'Enter a valid start and end time to find suitable rooms.' });
     }
-    const occupants = students + 1; // Include the requesting Teacher.
+    const isTeacherRequester = String(user.role || '').toLowerCase() === 'teacher';
+    const occupants = students + (isTeacherRequester ? 1 : 0); // Include the requesting Teacher only for Teacher accounts.
     if (date < localTodayISO() || !isWithinReservationWindow(start,end) ||
         (date === localTodayISO() && start <= manilaCurrentMinutes())) {
       res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');
@@ -2825,7 +2826,7 @@ app.get('/api/room-recommendations', async (req, res) => {
           reservations.some(row => overlaps(row.time_slot))) continue;
       recommendations.push({
         id:Number(facility.id), name:facility.name, building:facility.building,
-        capacity:cap, availableSeats:cap-occupants, availabilityStatus:'AVAILABLE'
+        capacity:cap, availableSeats:cap-occupants, availabilityStatus:'AVAILABLE', type:facility.type
       });
     }
     recommendations.sort((a,b)=>a.capacity-b.capacity || a.name.localeCompare(b.name));
