@@ -3019,12 +3019,13 @@ function Calendar({
         first=false;
       }
     };
+    // Load once for the visible date range. Do not poll the database on a timer;
+    // refresh when the user returns to the tab or explicitly retries instead.
     refresh();
-    const timer=setInterval(refresh,15000);
     const onFocus=()=>refresh();
     window.addEventListener('focus',onFocus);
-    return()=>{cancelled=true;clearInterval(timer);window.removeEventListener('focus',onFocus);};
-  },[rangeStart,rangeEnd,rooms,reservations,weekly,availabilityRetry]);
+    return()=>{cancelled=true;window.removeEventListener('focus',onFocus);};
+  },[rangeStart,rangeEnd,availabilityRetry]);
 
   const selectedDay=availabilityData[selectedISO];
   const facilities=selectedDay?.facilities||[];
@@ -3041,14 +3042,18 @@ function Calendar({
   useEffect(()=>{
     if(!recommendationInputsValid){setCalendarRecommendations([]);setCalendarRecommendationError('');setCalendarRecommendationLoading(false);return;}
     let cancelled=false;
+    const controller=new AbortController();
     setCalendarRecommendationLoading(true);
     setCalendarRecommendationError('');
     const timeSlot=`${preferredStart} - ${preferredEnd}`;
-    api(`/api/room-recommendations?date=${encodeURIComponent(selectedISO)}&timeSlot=${encodeURIComponent(timeSlot)}&students=${encodeURIComponent(recommendationCount)}`)
-      .then(data=>{if(!cancelled)setCalendarRecommendations(Array.isArray(data.recommendations)?data.recommendations:[]);})
-      .catch(error=>{if(!cancelled){setCalendarRecommendations([]);setCalendarRecommendationError(error.message||'Unable to load room recommendations.');}})
-      .finally(()=>{if(!cancelled)setCalendarRecommendationLoading(false);});
-    return()=>{cancelled=true;};
+    // Wait for a brief pause in typing before querying recommendations.
+    const timer=window.setTimeout(()=>{
+      api(`/api/room-recommendations?date=${encodeURIComponent(selectedISO)}&timeSlot=${encodeURIComponent(timeSlot)}&students=${encodeURIComponent(recommendationCount)}`,{signal:controller.signal})
+        .then(data=>{if(!cancelled)setCalendarRecommendations(Array.isArray(data.recommendations)?data.recommendations:[]);})
+        .catch(error=>{if(!cancelled&&error.name!=='AbortError'){setCalendarRecommendations([]);setCalendarRecommendationError(error.message||'Unable to load room recommendations.');}})
+        .finally(()=>{if(!cancelled)setCalendarRecommendationLoading(false);});
+    },350);
+    return()=>{cancelled=true;window.clearTimeout(timer);controller.abort();};
   },[recommendationInputsValid,recommendationCount,preferredStart,preferredEnd,selectedISO,user?.role]);
   const suggestions=availableFacilities.map(room=>{
     const slots=room.availableSlots||[];
