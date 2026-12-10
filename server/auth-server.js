@@ -104,8 +104,6 @@ const PORT = Number(process.env.PORT || process.env.AUTH_PORT || 3001);
 const CODE_TTL_MS = 10 * 60 * 1000;
 const RESEND_COOLDOWN_MS = 30 * 1000;
 const SESSION_TTL_MS = 12 * 60 * 60 * 1000;
-const SESSION_IDLE_TIMEOUT_MS = Math.max(60_000, Number.parseInt(process.env.SESSION_IDLE_TIMEOUT_MS || '', 10) || 15 * 60 * 1000);
-const SESSION_IDLE_TIMEOUT_SECONDS = Math.ceil(SESSION_IDLE_TIMEOUT_MS / 1000);
 const CODE_MAX_ATTEMPTS = 5;
 const SESSION_COOKIELESS_HEADER = 'authorization';
 let reminderJobRunning=false;
@@ -322,36 +320,10 @@ async function currentUser(req){
   if(!raw.toLowerCase().startsWith('bearer ')) return null;
   const token=raw.slice(7).trim();
   if(!token) return null;
-  const tokenHash=hashSessionToken(token);
-  const rows=await dbQuery(`SELECT u.*, s.id AS auth_session_id, s.expires_at AS session_expires_at,
-      s.last_seen_at AS session_last_seen_at,
-      (s.expires_at <= UTC_TIMESTAMP()) AS absolute_expired,
-      (s.last_seen_at <= UTC_TIMESTAMP() - INTERVAL ${SESSION_IDLE_TIMEOUT_SECONDS} SECOND) AS idle_expired
-    FROM auth_sessions s INNER JOIN users u ON u.id=s.user_id
-    WHERE s.token_hash=? LIMIT 1`,[tokenHash]);
-  const session=rows[0];
-  if(!session) return null;
-  if(Boolean(session.absolute_expired)){
-    await dbQuery('DELETE FROM auth_sessions WHERE token_hash=? AND expires_at<=UTC_TIMESTAMP()',[tokenHash]);
-    return null;
-  }
-  if(Boolean(session.idle_expired)){
-    const deleted=await dbQuery(`DELETE FROM auth_sessions WHERE token_hash=?
-      AND last_seen_at <= UTC_TIMESTAMP() - INTERVAL ${SESSION_IDLE_TIMEOUT_SECONDS} SECOND
-      AND expires_at > UTC_TIMESTAMP()`,[tokenHash]);
-    if(deleted.affectedRows){
-      try{
-        await writeAuditEvent({actor:session,action:'USER_AUTO_LOGOUT_INACTIVITY',entityType:'AUTH_SESSION',entityId:String(session.auth_session_id),newValues:{reason:'INACTIVITY_TIMEOUT'},reason:'Session automatically invalidated after 15 minutes without meaningful user activity.'});
-      }catch(error){console.error(`RÉROOM inactivity logout audit failed after session invalidation: ${error.message||error}`);}
-    }
-    return null;
-  }
-  if(!Boolean(session.is_active)) return null;
-  req.orgSession={
-    expiresAt:toUtcIso(session.session_expires_at),
-    lastActivityAt:toUtcIso(session.session_last_seen_at)
-  };
-  return session;
+  const rows=await dbQuery('SELECT u.* FROM auth_sessions s INNER JOIN users u ON u.id=s.user_id WHERE s.token_hash=? AND s.expires_at>NOW() LIMIT 1',[hashSessionToken(token)]);
+  if(!rows[0] || !Boolean(rows[0].is_active)) return null;
+  await dbQuery('UPDATE auth_sessions SET last_seen_at=NOW() WHERE token_hash=?',[hashSessionToken(token)]);
+  return rows[0];
 }
 async function requireAuth(req,res){
   const user=await currentUser(req);
@@ -1089,10 +1061,7 @@ app.post('/api/auth/test-email', async (req, res) => {
 app.post('/api/auth/login/request-code', async (req,res) => { try { const email=normalizeEmail(req.body.email), password=req.body.password; if(!allowedEmail(email)||!password)return res.status(400).json({message:'Valid email and password are required.'}); const rows=await dbQuery('SELECT * FROM users WHERE email=? LIMIT 1',[email]); const user=rows[0]; if(!user||!Boolean(user.is_active)||!(await verifyPassword(password,user.password_hash)))return res.status(401).json({message:'Invalid email or password.'});
     if(user && /^[a-f0-9]{64}$/i.test(String(user.password_hash||''))){ const migrated=await bcrypt.hash(String(password),12); await dbQuery('UPDATE users SET password_hash=? WHERE id=?',[migrated,user.id]); user.password_hash=migrated; } if(Boolean(user.is_verified)){const token=await createSession(user.id);return res.json({message:'Login successful.',verified:true,user:profileFromUser(user),token,expiresInSeconds:SESSION_TTL_MS/1000});} try{await issueCode(email,'login',{userId:user.id});}catch(e){console.error(`RÉROOM login verification email failed: ${e.message||e}`);return res.status(503).json({message:'We could not send the verification email right now. Please try again.'});} res.json({message:'Your email is not verified yet. A 6-digit verification code was sent to your email. The code expires in 10 minutes.',verified:false,requiresVerification:true,expiresInSeconds:600}); }catch(e){res.status(400).json({message:e.message||'Unable to sign in.'})} });
 app.post('/api/auth/login/verify', async(req,res)=>{try{const email=normalizeEmail(req.body.email);const user=(await dbQuery('SELECT * FROM users WHERE email=? LIMIT 1',[email]))[0];if(!user||!Boolean(user.is_active))return res.status(401).json({message:'Invalid verification request.'});if(Boolean(user.is_verified)){const token=await createSession(user.id);return res.json({message:'Login successful.',user:profileFromUser(user),token,expiresInSeconds:SESSION_TTL_MS/1000});}await consumeCode(email,'login',req.body.code);await dbQuery('UPDATE users SET is_verified=1 WHERE id=?',[user.id]);const token=await createSession(user.id);res.json({message:'Email verified. Sign-in successful.',user:profileFromUser({...user,is_verified:1}),token,expiresInSeconds:SESSION_TTL_MS/1000});}catch(e){res.status(401).json({message:['Invalid verification code.','This verification code has expired. Please request a new code.'].includes(e.message)?e.message:'Verification failed.'})}});
-app.get('/api/auth/me',async(req,res)=>{try{const user=await requireAuth(req,res);if(!user)return;res.set('Cache-Control','no-store');res.json({user:profileFromUser(user),sessionExpiresAt:req.orgSession?.expiresAt||null,lastActivityAt:req.orgSession?.lastActivityAt||null,idleTimeoutMs:SESSION_IDLE_TIMEOUT_MS,warningAtMs:SESSION_IDLE_TIMEOUT_MS-120000});}catch(e){res.status(401).json({message:'Unable to restore your session.'});}});
-
-// Only this explicit endpoint records meaningful browser interaction. Ordinary authenticated API calls never refresh last_seen_at.
-app.post('/api/auth/activity',async(req,res)=>{try{const user=await requireAuth(req,res);if(!user)return;const raw=String(req.headers[SESSION_COOKIELESS_HEADER]||'');const token=raw.slice(7).trim();const updated=await dbQuery(`UPDATE auth_sessions SET last_seen_at=UTC_TIMESTAMP() WHERE token_hash=? AND expires_at>UTC_TIMESTAMP() AND last_seen_at>UTC_TIMESTAMP() - INTERVAL ${SESSION_IDLE_TIMEOUT_SECONDS} SECOND`,[hashSessionToken(token)]);if(!updated.affectedRows)return res.status(401).json({message:'Your session has expired. Please sign in again.'});const rows=await dbQuery('SELECT UNIX_TIMESTAMP(expires_at)*1000 AS expires_at_ms, UNIX_TIMESTAMP(last_seen_at)*1000 AS last_seen_at_ms FROM auth_sessions WHERE token_hash=? LIMIT 1',[hashSessionToken(token)]);res.set('Cache-Control','no-store');res.json({ok:true,sessionExpiresAt:new Date(Number(rows[0].expires_at_ms)).toISOString(),lastActivityAt:new Date(Number(rows[0].last_seen_at_ms)).toISOString()});}catch(error){res.status(500).json({message:'Unable to confirm session activity.'});}});
+app.get('/api/auth/me',async(req,res)=>{try{const user=await requireAuth(req,res);if(!user)return;res.json({user:profileFromUser(user)});}catch(e){res.status(401).json({message:'Unable to restore your session.'});}});
 
 // Onboarding completion is stored per authenticated account. The current
 // role is always taken from the verified session, never from request data.
@@ -1225,7 +1194,7 @@ app.post('/api/user-preferences/page-guides/:guideId', async (req, res) => {
   }
 });
 
-app.post('/api/auth/logout',async(req,res)=>{try{const raw=String(req.headers[SESSION_COOKIELESS_HEADER]||'');if(raw.toLowerCase().startsWith('bearer ')){const tokenHash=hashSessionToken(raw.slice(7).trim());const sessions=await dbQuery(`SELECT s.id,s.user_id,u.name,u.email,u.role FROM auth_sessions s INNER JOIN users u ON u.id=s.user_id WHERE s.token_hash=? LIMIT 1`,[tokenHash]);const removed=await dbQuery('DELETE FROM auth_sessions WHERE token_hash=?',[tokenHash]);if(removed.affectedRows && String(req.body?.reason||'').toUpperCase()==='INACTIVITY_TIMEOUT' && sessions[0]){try{await writeAuditEvent({actor:sessions[0],action:'USER_AUTO_LOGOUT_INACTIVITY',entityType:'AUTH_SESSION',entityId:String(sessions[0].id),newValues:{reason:'INACTIVITY_TIMEOUT'},reason:'Session automatically invalidated after 15 minutes without meaningful user activity.'});}catch(error){console.error(`RÉROOM inactivity logout audit failed after session invalidation: ${error.message||error}`);}}}res.json({message:'Signed out.'});}catch(e){res.status(500).json({message:'Unable to sign out.'});}});
+app.post('/api/auth/logout',async(req,res)=>{try{const raw=String(req.headers[SESSION_COOKIELESS_HEADER]||'');if(raw.toLowerCase().startsWith('bearer '))await dbQuery('DELETE FROM auth_sessions WHERE token_hash=?',[hashSessionToken(raw.slice(7).trim())]);res.json({message:'Signed out.'});}catch(e){res.status(500).json({message:'Unable to sign out.'});}});
 
 app.post('/api/auth/signup/request-code', (_req,res)=>res.status(410).json({message:'Public account registration is disabled. Contact an RÉROOM administrator for an account.'}));
 app.post('/api/auth/signup/verify', (_req,res)=>res.status(410).json({message:'Public account registration is disabled.'}));
@@ -2790,7 +2759,7 @@ app.get('/api/search',async(req,res)=>{
   }
 });
 
-app.get('/api/room-schedule',async(req,res)=>{try{if(!await requireAuth(req,res))return;const facilityId=Number(req.query.facilityId);const date=String(req.query.date||'').trim();if(!Number.isInteger(facilityId)||facilityId<=0||!/^\d{4}-\d{2}-\d{2}$/.test(date))return res.status(400).json({message:'A valid facility and date are required.'});const activeFacility=(await dbQuery('SELECT id FROM facilities WHERE id=? AND COALESCE(is_archived,0)=0',[facilityId]))[0];if(!activeFacility)return res.status(404).json({message:'This facility is not currently available.'});res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const weeklyRows=await dbQuery(`SELECT * FROM weekly_room_schedules WHERE facility_id=? AND is_active=1 AND day_of_week=DAYNAME(?) AND HOUR(start_time)<24 AND HOUR(end_time)<24 AND end_time>start_time AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY') AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%' AND (term_start IS NULL OR term_start<=?) AND (term_end IS NULL OR term_end>=?) ORDER BY start_time`,[facilityId,date,date,date]);const reservationRows=await dbQuery(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.reservation_date=? AND r.status IN ('PENDING','APPROVED') AND (r.facility_id=? OR (r.facility_id IS NULL AND r.room_name=(SELECT name FROM facilities WHERE id=? LIMIT 1) AND r.building=(SELECT building FROM facilities WHERE id=? LIMIT 1))) ORDER BY r.time_slot,r.id`,[date,facilityId,facilityId,facilityId]);const segments=buildRoomAvailabilitySegments(weeklyRows,reservationRows);res.json({date,facilityId,operatingStart:runtimeSystemSettings.reservationStartMinutes,operatingEnd:runtimeSystemSettings.reservationEndMinutes,segments,weekly:weeklyRows.map(mapWeekly),reservations:reservationRows.map(mapReservation)});}catch(e){res.status(500).json({message:'Unable to load the room schedule.'})}});
+app.get('/api/room-schedule',async(req,res)=>{try{if(!await requireAuth(req,res))return;const facilityId=Number(req.query.facilityId);const date=String(req.query.date||'').trim();if(!Number.isInteger(facilityId)||facilityId<=0||!/^\d{4}-\d{2}-\d{2}$/.test(date))return res.status(400).json({message:'A valid facility and date are required.'});const activeFacility=(await dbQuery('SELECT id FROM facilities WHERE id=? AND COALESCE(is_archived,0)=0',[facilityId]))[0];if(!activeFacility)return res.status(404).json({message:'This facility is not currently available.'});res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const weeklyRows=await dbQuery(`SELECT * FROM weekly_room_schedules WHERE facility_id=? AND is_active=1 AND day_of_week=DAYNAME(?) AND HOUR(start_time)<24 AND HOUR(end_time)<24 AND end_time>start_time AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY') AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%' AND (term_start IS NULL OR term_start<=?) AND (term_end IS NULL OR term_end>=?) ORDER BY start_time`,[facilityId,date,date,date]);const reservationRows=await dbQuery(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.reservation_date=? AND r.status IN ('PENDING','APPROVED') AND (r.facility_id=? OR (r.facility_id IS NULL AND r.room_name=(SELECT name FROM facilities WHERE id=? LIMIT 1) AND r.building=(SELECT building FROM facilities WHERE id=? LIMIT 1))) ORDER BY r.time_slot,r.id`,[date,facilityId,facilityId,facilityId]);const segments=buildRoomAvailabilitySegments(weeklyRows,reservationRows,runtimeSystemSettings.reservationStartMinutes,runtimeSystemSettings.reservationEndMinutes,dbTimeMinutes,timeSlotParts);res.json({date,facilityId,operatingStart:runtimeSystemSettings.reservationStartMinutes,operatingEnd:runtimeSystemSettings.reservationEndMinutes,segments,weekly:weeklyRows.map(mapWeekly),reservations:reservationRows.map(mapReservation)});}catch(e){console.error(`RÉROOM room schedule failed (facilityId=${req.query.facilityId}, date=${req.query.date}):`,e);res.status(500).json({message:'Unable to load the room schedule.'})}});
 
 
 // Capacity-aware room recommendations. Availability uses the same live
