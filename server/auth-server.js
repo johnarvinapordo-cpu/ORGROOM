@@ -840,11 +840,13 @@ function validateReservationInput({
     );
   }
 
-  const capacityCheck = validateAttendeeCapacity({ attendees, capacity:facility.capacity, isClassroom:false });
+  const isClassroom = String(facility.type || '').trim().toLowerCase() === 'classroom';
+  const effectiveCapacity = isClassroom ? 55 : facility.capacity;
+  const capacityCheck = validateAttendeeCapacity({ attendees, capacity:effectiveCapacity, isClassroom });
   if (!capacityCheck.valid) {
     throw Object.assign(new Error(capacityCheck.message), { status:400, code:'INVALID_ATTENDEE_CAPACITY' });
   }
-  if (facility.capacity == null || Number(facility.capacity) <= 0) {
+  if (!isClassroom && (effectiveCapacity == null || Number(effectiveCapacity) <= 0)) {
     throw Object.assign(new Error('This facility has no registered capacity. Ask the Super Admin to configure its capacity before reserving it.'), { status:409, code:'FACILITY_CAPACITY_NOT_CONFIGURED' });
   }
 
@@ -2364,6 +2366,11 @@ app.get('/api/facility-availability', async (req, res) => {
           && String(row.day_of_week) === dayName
           && (!row.term_start || String(row.term_start).slice(0,10) <= date)
           && (!row.term_end || String(row.term_end).slice(0,10) >= date));
+        // A configured flag alone is not proof that this date has a usable
+        // schedule. Never interpret missing schedule rows as a free whole day.
+        if (!facilityWeekly.length) {
+          return { ...facility, availabilityStatus:'UNAVAILABLE', availableSlots:[], segments:[], operating:false };
+        }
         const facilityReservations = reservationRows.filter(row => String(row.reservation_date).slice(0,10) === date
           && (Number(row.facility_id) === Number(facility.id)
             || (row.facility_id == null && String(row.room_name || '').trim().toLowerCase() === String(facility.name || '').trim().toLowerCase()
@@ -2759,7 +2766,56 @@ app.get('/api/search',async(req,res)=>{
   }
 });
 
-app.get('/api/room-schedule',async(req,res)=>{try{if(!await requireAuth(req,res))return;const facilityId=Number(req.query.facilityId);const date=String(req.query.date||'').trim();if(!Number.isInteger(facilityId)||facilityId<=0||!/^\d{4}-\d{2}-\d{2}$/.test(date))return res.status(400).json({message:'A valid facility and date are required.'});const activeFacility=(await dbQuery('SELECT id FROM facilities WHERE id=? AND COALESCE(is_archived,0)=0',[facilityId]))[0];if(!activeFacility)return res.status(404).json({message:'This facility is not currently available.'});res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const weeklyRows=await dbQuery(`SELECT * FROM weekly_room_schedules WHERE facility_id=? AND is_active=1 AND day_of_week=DAYNAME(?) AND HOUR(start_time)<24 AND HOUR(end_time)<24 AND end_time>start_time AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY') AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%' AND (term_start IS NULL OR term_start<=?) AND (term_end IS NULL OR term_end>=?) ORDER BY start_time`,[facilityId,date,date,date]);const reservationRows=await dbQuery(`SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id WHERE r.reservation_date=? AND r.status IN ('PENDING','APPROVED') AND (r.facility_id=? OR (r.facility_id IS NULL AND r.room_name=(SELECT name FROM facilities WHERE id=? LIMIT 1) AND r.building=(SELECT building FROM facilities WHERE id=? LIMIT 1))) ORDER BY r.time_slot,r.id`,[date,facilityId,facilityId,facilityId]);const segments=buildRoomAvailabilitySegments(weeklyRows,reservationRows,runtimeSystemSettings.reservationStartMinutes,runtimeSystemSettings.reservationEndMinutes,dbTimeMinutes,timeSlotParts);res.json({date,facilityId,operatingStart:runtimeSystemSettings.reservationStartMinutes,operatingEnd:runtimeSystemSettings.reservationEndMinutes,segments,weekly:weeklyRows.map(mapWeekly),reservations:reservationRows.map(mapReservation)});}catch(e){console.error(`RÉROOM room schedule failed (facilityId=${req.query.facilityId}, date=${req.query.date}):`,e);res.status(500).json({message:'Unable to load the room schedule.'})}});
+app.get('/api/room-schedule', async (req,res) => {
+  try {
+    if (!await requireAuth(req,res)) return;
+    const facilityId = Number(req.query.facilityId);
+    const date = String(req.query.date || '').trim();
+    if (!Number.isInteger(facilityId) || facilityId <= 0 || !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      return res.status(400).json({ message:'A valid facility and date are required.' });
+    }
+    const facility = (await dbQuery(
+      'SELECT id,schedule_configured FROM facilities WHERE id=? AND COALESCE(is_archived,0)=0 LIMIT 1',
+      [facilityId]
+    ))[0];
+    if (!facility) return res.status(404).json({ message:'This facility is not currently available.' });
+    res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.set('Pragma','no-cache');
+    const weeklyRows = Number(facility.schedule_configured) === 0 ? [] : await dbQuery(
+      `SELECT * FROM weekly_room_schedules
+       WHERE facility_id=? AND is_active=1 AND day_of_week=DAYNAME(?)
+         AND HOUR(start_time)<24 AND HOUR(end_time)<24 AND end_time>start_time
+         AND UPPER(TRIM(activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY')
+         AND UPPER(TRIM(activity_name)) NOT LIKE 'APPROVED BY:%'
+         AND (term_start IS NULL OR term_start<=?) AND (term_end IS NULL OR term_end>=?)
+       ORDER BY start_time`, [facilityId,date,date,date]
+    );
+    const reservationRows = await dbQuery(
+      `SELECT r.*, f.image_url AS facility_image_url, f.type AS facility_type
+       FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id
+       WHERE r.reservation_date=? AND r.status IN ('PENDING','APPROVED')
+         AND (r.facility_id=? OR (r.facility_id IS NULL
+           AND r.room_name=(SELECT name FROM facilities WHERE id=? LIMIT 1)
+           AND r.building=(SELECT building FROM facilities WHERE id=? LIMIT 1)))
+       ORDER BY r.time_slot,r.id`, [date,facilityId,facilityId,facilityId]
+    );
+    // Always build the operating-window segments, even when a room has no
+    // weekly class schedule configured. In that case, active reservations
+    // still block their time and the remaining operating window is available.
+    const segments = buildRoomAvailabilitySegments(
+      weeklyRows,
+      reservationRows,
+      runtimeSystemSettings.reservationStartMinutes,
+      runtimeSystemSettings.reservationEndMinutes,
+      dbTimeMinutes,
+      timeSlotParts
+    );
+    res.json({ date,facilityId,scheduleConfigured:weeklyRows.length>0,operatingStart:runtimeSystemSettings.reservationStartMinutes,operatingEnd:runtimeSystemSettings.reservationEndMinutes,segments,weekly:weeklyRows.map(mapWeekly),reservations:reservationRows.map(mapReservation) });
+  } catch (e) {
+    console.error(`RÉROOM room schedule failed: ${e.message || e}`);
+    res.status(500).json({ message:'Unable to load the room schedule.' });
+  }
+});
 
 
 // Capacity-aware room recommendations. Availability uses the same live
@@ -2794,7 +2850,8 @@ app.get('/api/room-recommendations', async (req, res) => {
     const recommendations = [];
     const needsCapacityConfiguration = [];
     for (const facility of facilities) {
-      const cap = facility.capacity == null || Number(facility.capacity) <= 0 ? null : Number(facility.capacity);
+      const isClassroom = String(facility.type || '').trim().toLowerCase() === 'classroom';
+      const cap = isClassroom ? 55 : (facility.capacity == null || Number(facility.capacity) <= 0 ? null : Number(facility.capacity));
       if (cap == null) {
         needsCapacityConfiguration.push({ id:Number(facility.id), name:facility.name, building:facility.building });
         continue;
@@ -2811,6 +2868,7 @@ app.get('/api/room-recommendations', async (req, res) => {
            AND (term_start IS NULL OR term_start<=?) AND (term_end IS NULL OR term_end>=?)`,
         [facility.id,date,date,date]
       );
+      if (!weekly.length) continue;
       const reservations = await dbQuery(
         `SELECT time_slot,status FROM reservations
          WHERE reservation_date=? AND status IN ('PENDING','APPROVED')
