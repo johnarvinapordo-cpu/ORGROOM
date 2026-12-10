@@ -6054,6 +6054,35 @@ html.dark-mode .auth-art {
   font-size: 11px;
 }
 
+.notification-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.notification-mark-all {
+  border: 0;
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.notification-mark-all:hover:not(:disabled) {
+  filter: brightness(.96);
+}
+
+.notification-mark-all:disabled {
+  opacity: .6;
+  cursor: wait;
+}
+
 .notification-close {
   flex: 0 0 auto;
 }
@@ -9452,3 +9481,123 @@ html:not(.dark-mode) .auth-card .link-button {
 .calendar-smart-room .outline-btn{white-space:nowrap;min-height:34px;padding:7px 10px;font-size:11px}
 .app-shell.dark-mode .calendar-smart-room{background:var(--surface,#14243d);border-color:var(--border,#2a3d5a)}
 @media(max-width:760px){.calendar-smart-controls{align-items:stretch}.calendar-smart-controls label:first-child input{width:100%}.calendar-smart-room{align-items:flex-start;flex-wrap:wrap}.calendar-smart-room>div{flex-basis:100%}.calendar-smart-room .outline-btn{margin-left:auto}}
+
+/* RÉROOM inactivity timeout dialog */
+.session-timeout-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 12000;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(9, 19, 37, .62);
+  backdrop-filter: blur(7px);
+}
+.session-timeout-dialog {
+  width: min(100%, 460px);
+  max-height: min(90vh, 680px);
+  overflow-y: auto;
+  padding: clamp(22px, 5vw, 34px);
+  border: 1px solid rgba(124, 158, 205, .25);
+  border-radius: 24px;
+  background: #fff;
+  color: #17243a;
+  box-shadow: 0 24px 80px rgba(4, 13, 29, .28);
+  text-align: center;
+}
+.session-timeout-dialog .eyebrow {
+  display: block;
+  margin: 13px 0 8px;
+  color: #356bd5;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .13em;
+}
+.session-timeout-icon {
+  display: grid;
+  width: 58px;
+  height: 58px;
+  margin: 0 auto;
+  place-items: center;
+  border-radius: 18px;
+  background: #eaf1ff;
+  color: #2862ce;
+}
+.session-timeout-icon svg { width: 27px; height: 27px; }
+.session-timeout-dialog h2 {
+  margin: 0 0 10px;
+  color: inherit;
+  font-size: clamp(20px, 4vw, 25px);
+  line-height: 1.2;
+  letter-spacing: -.025em;
+}
+.session-timeout-dialog > p {
+  margin: 0 auto;
+  max-width: 360px;
+  color: #5b687b;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.session-timeout-countdown {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 9px;
+  margin: 22px auto 18px;
+  padding: 14px;
+  border: 1px solid #dce7fa;
+  border-radius: 16px;
+  background: #f4f7fd;
+  color: #1f55b3;
+}
+.session-timeout-countdown strong {
+  font-variant-numeric: tabular-nums;
+  font-size: 34px;
+  line-height: 1;
+  letter-spacing: .04em;
+}
+.session-timeout-countdown span { color: #62738d; font-size: 12px; font-weight: 650; }
+.session-timeout-dialog .session-timeout-unsaved {
+  margin: 0 auto 20px;
+  color: #8a5a1c;
+  font-size: 12px;
+}
+.session-timeout-stay {
+  display: flex;
+  width: 100%;
+  min-height: 48px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  border-radius: 13px;
+  background: #2867df;
+  color: #fff;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 750;
+  cursor: pointer;
+  transition: background .18s ease, transform .18s ease;
+}
+.session-timeout-stay:hover { background: #1f55bd; }
+.session-timeout-stay:active { transform: translateY(1px); }
+.session-timeout-stay:focus-visible { outline: 3px solid rgba(40, 103, 223, .3); outline-offset: 3px; }
+.session-timeout-backdrop.dark-mode .session-timeout-dialog,
+.dark-mode .session-timeout-dialog {
+  border-color: rgba(133, 164, 210, .22);
+  background: #17263f;
+  color: #f1f5fb;
+}
+.session-timeout-backdrop.dark-mode .session-timeout-dialog .eyebrow { color: #8db6ff; }
+.session-timeout-backdrop.dark-mode .session-timeout-icon { background: #233c62; color: #9fc2ff; }
+.session-timeout-backdrop.dark-mode .session-timeout-dialog > p { color: #c1ccdc; }
+.session-timeout-backdrop.dark-mode .session-timeout-countdown { border-color: #344d70; background: #203553; color: #b7d0ff; }
+.session-timeout-backdrop.dark-mode .session-timeout-countdown span { color: #bdcbe0; }
+.session-timeout-backdrop.dark-mode .session-timeout-dialog .session-timeout-unsaved { color: #f0c27c; }
+@media (max-width: 520px) {
+  .session-timeout-backdrop { padding: 14px; }
+  .session-timeout-dialog { border-radius: 19px; padding: 23px 19px; }
+  .session-timeout-countdown strong { font-size: 30px; }
+}
+.session-timeout-stay:disabled { opacity: .7; cursor: wait; }
+.session-timeout-dialog .session-timeout-error { margin: -8px auto 12px; color: #b42318; font-size: 12px; }
+.session-timeout-backdrop.dark-mode .session-timeout-dialog .session-timeout-error { color: #ffaaa4; }

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CalendarDays, ChevronLeft, ChevronRight, Clock3, DoorOpen, LayoutDashboard,
   LogOut, Menu, Search, Settings, ShieldCheck, UserRound, Users, Building2, Crown,
@@ -24,6 +24,11 @@ import './styles.css';
 import './calm-campus.css';
 
 const API = import.meta.env.VITE_API_URL || '';
+const SESSION_IDLE_TIMEOUT_MS = Math.max(60000, Number.parseInt(import.meta.env.VITE_SESSION_IDLE_TIMEOUT_MS || '', 10) || 15 * 60 * 1000);
+const SESSION_WARNING_MS = Math.max(0, SESSION_IDLE_TIMEOUT_MS - 2 * 60 * 1000);
+const SESSION_ACTIVITY_KEY = 'reroom-session-last-activity';
+const SESSION_EXPIRES_KEY = 'reroom-session-expires-at';
+const SESSION_EXPIRED_KEY = 'reroom-session-expired-message';
 const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const emptyForm = {
   orgName:'',
@@ -49,7 +54,7 @@ async function api(path, options={}) {
   });
   const body = await res.json().catch(()=>({}));
   if(!res.ok) {
-    if(res.status===401 && path!=='/api/auth/me'){ try{localStorage.removeItem('orgroom-session');}catch{} }
+    if(res.status===401 && path!=='/api/auth/me'){ try{localStorage.removeItem('orgroom-session');}catch{} try{window.dispatchEvent(new Event('reroom-auth-unauthorized'));}catch{} }
     const error = new Error(body.message || body.detail || 'Request failed.');
     error.status = res.status;
     error.data = body;
@@ -271,7 +276,7 @@ function prettyDate(v){
    AUTHENTICATION
    ============================================================ */
 
-function Auth({onLogin}){
+function Auth({onLogin,notice=''}){
   const [mode,setMode]=useState('login');
   const [step,setStep]=useState('form');
   const [email,setEmail]=useState('');
@@ -281,7 +286,8 @@ function Auth({onLogin}){
   const [show,setShow]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
-  const [info,setInfo]=useState('');
+  const [info,setInfo]=useState(notice||'');
+  useEffect(()=>{if(notice)setInfo(notice);},[notice]);
   const [resendBusy,setResendBusy]=useState(false);
   const submitLock=React.useRef(false);
 
@@ -304,12 +310,12 @@ function Auth({onLogin}){
       if(mode==='login'){
         if(step==='form'){
           const r=await api('/api/auth/login/request-code',{method:'POST',body:JSON.stringify({email,password})});
-          if(r.verified&&r.user){try{localStorage.setItem('orgroom-session',r.token||'');}catch{}onLogin(r.user);return;}
+          if(r.verified&&r.user){try{localStorage.setItem('orgroom-session',r.token||'');}catch{}onLogin(r.user,r.expiresInSeconds);return;}
           setStep('code');setInfo(r.message);
         }else{
           const r=await api('/api/auth/login/verify',{method:'POST',body:JSON.stringify({email,code})});
           try{localStorage.setItem('orgroom-session',r.token||'');}catch{}
-          onLogin(r.user);
+          onLogin(r.user,r.expiresInSeconds);
         }
       }else if(step==='form'){
         const r=await api('/api/auth/forgot-password/request-code',{method:'POST',body:JSON.stringify({email})});
@@ -1100,6 +1106,7 @@ function Topbar({
   unreadCount=0,
   onNotificationOpen,
   onNotificationClose,
+  onMarkAllRead,
   notificationsOpen=false,
   onSearchSelect,
   onSearchSubmit
@@ -1154,6 +1161,7 @@ function Topbar({
               notifications={notifications}
               unreadCount={unreadCount}
               onClose={onNotificationClose}
+              onMarkAllRead={onMarkAllRead}
             />
           )}
         </div>
@@ -1191,7 +1199,14 @@ function Topbar({
    NOTIFICATIONS
    ============================================================ */
 
-function NotificationCenter({notifications=[],unreadCount=0,onClose}){
+function NotificationCenter({notifications=[],unreadCount=0,onClose,onMarkAllRead}){
+  const [markingAll,setMarkingAll]=useState(false);
+  const markAll=async()=>{
+    if(markingAll||unreadCount<=0)return;
+    setMarkingAll(true);
+    try{await onMarkAllRead?.();}
+    finally{setMarkingAll(false);}
+  };
   const navigate=async(notification)=>{
     if(notification.type!=='CHAT_MESSAGE'){
       try{ await api(`/api/notifications/${notification.id}/read`,{method:'POST'}); }catch{}
@@ -1207,7 +1222,10 @@ function NotificationCenter({notifications=[],unreadCount=0,onClose}){
           <h3>Notifications</h3>
           <p>{unreadCount ? `${unreadCount} unread notification${unreadCount===1?'':'s'}` : 'You are all caught up.'}</p>
         </div>
-        <button className="icon-btn notification-close" onClick={()=>onClose?.()} title="Close notifications" aria-label="Close notifications"><X/></button>
+        <div className="notification-head-actions">
+          <button type="button" className="notification-mark-all" onClick={markAll} disabled={markingAll||unreadCount<=0} aria-label="Mark all notifications as read" title={unreadCount>0?`Mark ${unreadCount} unread notifications as read`:'No unread notifications'}>{markingAll?'Marking…':unreadCount>0?'Mark all as read':'All notifications read'}</button>
+          <button className="icon-btn notification-close" onClick={()=>onClose?.()} title="Close notifications" aria-label="Close notifications"><X/></button>
+        </div>
       </div>
       <div className="notification-list">
         {!notifications.length ? (
@@ -4682,6 +4700,12 @@ export default function App(){
   const [startupMinimumElapsed,setStartupMinimumElapsed]=useState(false);
   const [loginTransition,setLoginTransition]=useState(false);
   const [logoutTransition,setLogoutTransition]=useState(false);
+  const [sessionWarningSeconds,setSessionWarningSeconds]=useState(null);
+  const [sessionStayBusy,setSessionStayBusy]=useState(false);
+  const [sessionStayError,setSessionStayError]=useState('');
+  const [sessionExpiredNotice,setSessionExpiredNotice]=useState(()=>{try{return localStorage.getItem(SESSION_EXPIRED_KEY)||'';}catch{return '';}});
+  const sessionLogoutInProgress=useRef(false);
+  const sessionStayBusyRef=useRef(false);
   const [tab,setTab]=useState('home');
   const [rooms,setRooms]=useState([]);
   const [reservations,setReservations]=useState([]);
@@ -4794,8 +4818,8 @@ export default function App(){
       let token='';
       try{token=localStorage.getItem('orgroom-session')||'';}catch{}
       if(!token){if(!cancelled)setAuthChecked(true);return;}
-      try{const data=await api('/api/auth/me');if(!cancelled)setUser(data.user||null);}
-      catch{try{localStorage.removeItem('orgroom-session');}catch{}if(!cancelled)setUser(null);}
+      try{const data=await api('/api/auth/me');try{if(data.lastActivityAt)localStorage.setItem(SESSION_ACTIVITY_KEY,String(new Date(data.lastActivityAt).getTime()));if(data.sessionExpiresAt)localStorage.setItem(SESSION_EXPIRES_KEY,String(new Date(data.sessionExpiresAt).getTime()));localStorage.removeItem(SESSION_EXPIRED_KEY);}catch{}if(!cancelled)setUser(data.user||null);}
+      catch{try{localStorage.removeItem('orgroom-session');localStorage.removeItem(SESSION_ACTIVITY_KEY);localStorage.removeItem(SESSION_EXPIRES_KEY);}catch{}if(!cancelled){setSessionExpiredNotice('Your RÉROOM session expired or is no longer valid. Please sign in again.');setUser(null);}}
       finally{if(!cancelled)setAuthChecked(true);}
     };
     restore();
@@ -4949,6 +4973,18 @@ export default function App(){
       setUnreadNotifications(Number(data.unreadCount||0));
       return true;
     }catch{return false;}
+  };
+
+  const markAllNotificationsRead=async()=>{
+    try{
+      await api('/api/notifications/read-all',{method:'POST'});
+      setNotifications(current=>current.map(item=>({...item,isRead:true,readAt:item.readAt||new Date().toISOString()})));
+      setUnreadNotifications(0);
+      return true;
+    }catch(error){
+      window.alert(error.message||'Unable to mark notifications as read. Please try again.');
+      return false;
+    }
   };
 
   const load=async({silent=false}={})=>{
@@ -5227,19 +5263,119 @@ export default function App(){
     setTab('search-results');
   };
 
-  const handleLoginSuccess=authenticatedUser=>{
+  useEffect(()=>{
+    if(!user)return;
+    let disposed=false;
+    let lastActivityWrite=0;
+    let lastActivitySignal=0;
+    let channel=null;
+    const readNumber=(key,fallback=0)=>{try{const value=Number(localStorage.getItem(key));return Number.isFinite(value)&&value>0?value:fallback;}catch{return fallback;}};
+    const initial=readNumber(SESSION_ACTIVITY_KEY,Date.now());
+    let lastActivity=Math.max(initial,Date.now()-SESSION_IDLE_TIMEOUT_MS);
+    try{localStorage.setItem(SESSION_ACTIVITY_KEY,String(lastActivity));}catch{}
+    const expireFromOtherTab=()=>{if(disposed)return;let notice='';try{notice=localStorage.getItem(SESSION_EXPIRED_KEY)||'';}catch{}if(notice)setSessionExpiredNotice(notice);finishExpiredSession({notifyServer:false,reason:'REMOTE_LOGOUT',showNotice:Boolean(notice)});};
+    try{if('BroadcastChannel' in window){channel=new BroadcastChannel('reroom-auth-session');channel.onmessage=event=>{if(event.data?.type==='logout')expireFromOtherTab();if(event.data?.type==='activity'&&Number(event.data.at)>lastActivity){lastActivity=Number(event.data.at);}};}}catch{}
+    const onStorage=event=>{
+      if(event.key==='orgroom-session'&&!event.newValue){expireFromOtherTab();return;}
+      if(event.key===SESSION_EXPIRED_KEY&&event.newValue){setSessionExpiredNotice(event.newValue);expireFromOtherTab();return;}
+      if(event.key===SESSION_ACTIVITY_KEY&&event.newValue){const next=Number(event.newValue);if(Number.isFinite(next)&&next>lastActivity)lastActivity=next;}
+    };
+    const onSessionEnded=()=>expireFromOtherTab();
+    const onUnauthorized=()=>finishExpiredSession({notifyServer:false});
+    window.addEventListener('storage',onStorage);
+    window.addEventListener('reroom-session-ended',onSessionEnded);
+    window.addEventListener('reroom-auth-unauthorized',onUnauthorized);
+    const recordActivity=()=>{
+      if(disposed||sessionLogoutInProgress.current||document.querySelector('.session-timeout-backdrop'))return;
+      const now=Date.now();
+      const previousActivity=lastActivity;
+      lastActivity=now;
+      if(now-lastActivityWrite>=750){lastActivityWrite=now;try{localStorage.setItem(SESSION_ACTIVITY_KEY,String(now));}catch{}try{channel?.postMessage({type:'activity',at:now});}catch{}}
+      if(now-previousActivity>2000 || now-lastActivitySignal>=10000){
+        lastActivitySignal=now;
+        api('/api/auth/activity',{method:'POST'}).catch(error=>{if(error.status===401)finishExpiredSession({notifyServer:false});});
+      }
+    };
+    const eventOptions={passive:true,capture:true};
+    const activityEvents=['pointerdown','keydown','input','change','submit','wheel','touchstart','touchmove'];
+    activityEvents.forEach(name=>window.addEventListener(name,recordActivity,eventOptions));
+    const tick=()=>{
+      if(disposed||sessionLogoutInProgress.current||sessionStayBusyRef.current)return;
+      const shared=readNumber(SESSION_ACTIVITY_KEY,lastActivity);
+      if(shared>lastActivity)lastActivity=shared;
+      const now=Date.now();
+      const absoluteExpiry=readNumber(SESSION_EXPIRES_KEY,0);
+      if(absoluteExpiry&&now>=absoluteExpiry){finishExpiredSession({notifyServer:true,reason:'ABSOLUTE_SESSION_EXPIRY'});return;}
+      const elapsed=Math.max(0,now-lastActivity);
+      const remaining=SESSION_IDLE_TIMEOUT_MS-elapsed;
+      if(remaining<=0){finishExpiredSession({notifyServer:true});return;}
+      if(elapsed>=SESSION_WARNING_MS){setSessionWarningSeconds(Math.max(1,Math.ceil(remaining/1000)));}
+      else setSessionWarningSeconds(null);
+    };
+    const timer=window.setInterval(tick,500);
+    tick();
+    return()=>{disposed=true;window.clearInterval(timer);activityEvents.forEach(name=>window.removeEventListener(name,recordActivity,eventOptions));window.removeEventListener('storage',onStorage);window.removeEventListener('reroom-session-ended',onSessionEnded);window.removeEventListener('reroom-auth-unauthorized',onUnauthorized);try{channel?.close();}catch{}};
+  },[user]);
+
+  const handleLoginSuccess=(authenticatedUser,expiresInSeconds=12*60*60)=>{
     // Auth calls this only after the existing login / verification API succeeds.
+    const now=Date.now();
+    try{localStorage.setItem(SESSION_ACTIVITY_KEY,String(now));localStorage.setItem(SESSION_EXPIRES_KEY,String(now+Number(expiresInSeconds||12*60*60)*1000));localStorage.removeItem(SESSION_EXPIRED_KEY);}catch{}
+    setSessionExpiredNotice('');
+    setSessionWarningSeconds(null);
+    sessionLogoutInProgress.current=false;
     setLoginTransition(true);
     setStartupStatus('loading');
     setUser(authenticatedUser);
     window.setTimeout(()=>setLoginTransition(false),2000);
   };
 
+  const finishExpiredSession=async({notifyServer=true,reason='INACTIVITY_TIMEOUT',showNotice=true}={})=>{
+    if(sessionLogoutInProgress.current)return;
+    sessionLogoutInProgress.current=true;
+    const message=reason==='INACTIVITY_TIMEOUT'?'Your RÉROOM session expired due to inactivity. Please sign in again.':'Your RÉROOM session has expired. Please sign in again.';
+    if(notifyServer){try{await api('/api/auth/logout',{method:'POST',body:JSON.stringify({reason})});}catch{}}
+    try{localStorage.removeItem('orgroom-session');localStorage.removeItem(SESSION_ACTIVITY_KEY);localStorage.removeItem(SESSION_EXPIRES_KEY);if(showNotice)localStorage.setItem(SESSION_EXPIRED_KEY,message);else localStorage.removeItem(SESSION_EXPIRED_KEY);}catch{}
+    try{window.dispatchEvent(new CustomEvent('reroom-session-ended',{detail:{message}}));}catch{}
+    setSessionExpiredNotice(showNotice?message:'');
+    setSessionWarningSeconds(null);
+    setOnboardingTour(null);
+    setGuideLibraryOpen(false);
+    setPendingManualGuide(null);
+    setUser(null);
+    setTab('home');
+    setLogoutTransition(false);
+    setConfirmation(null);
+    navigationHistory.current.initialized=false;
+    navigationHistory.current.lastTab='home';
+    try{window.history.replaceState(null,document.title,`${window.location.pathname}${window.location.search}`);}catch{}
+  };
+
+  const confirmStayLoggedIn=async()=>{
+    if(sessionStayBusy)return;
+    setSessionStayBusy(true);
+    sessionStayBusyRef.current=true;
+    setSessionStayError('');
+    try{
+      const result=await api('/api/auth/activity',{method:'POST'});
+      const now=Date.now();
+      try{localStorage.setItem(SESSION_ACTIVITY_KEY,String(now));if(result.sessionExpiresAt)localStorage.setItem(SESSION_EXPIRES_KEY,String(new Date(result.sessionExpiresAt).getTime()));}catch{}
+      setSessionWarningSeconds(null);
+      return true;
+    }catch(error){
+      if(error.status===401){await finishExpiredSession({notifyServer:false});return false;}
+      setSessionStayError('We could not verify your session. Check your connection and try again.');
+      return false;
+    }finally{sessionStayBusyRef.current=false;setSessionStayBusy(false);}
+  };
+
   const performLogout=async()=>{
     // Do not show the logout transition or clear client state until the server
     // confirms that the current session token has been invalidated.
     await api('/api/auth/logout',{method:'POST'});
-    try{localStorage.removeItem('orgroom-session');}catch{}
+    try{localStorage.removeItem('orgroom-session');localStorage.removeItem(SESSION_ACTIVITY_KEY);localStorage.removeItem(SESSION_EXPIRES_KEY);}catch{}
+    try{const channel=new BroadcastChannel('reroom-auth-session');channel.postMessage({type:'logout'});channel.close();}catch{}
+    setSessionWarningSeconds(null);
     setLogoutTransition(true);
     setOnboardingTour(null);
     setGuideLibraryOpen(false);
@@ -5276,6 +5412,7 @@ export default function App(){
     return (
       <Auth
         onLogin={handleLoginSuccess}
+        notice={sessionExpiredNotice}
       />
     );
   }
@@ -5510,6 +5647,7 @@ export default function App(){
           notificationsOpen={notificationsOpen}
           onNotificationOpen={()=>{setNotificationsOpen(v=>!v);if(!notificationsOpen)loadNotifications();}}
           onNotificationClose={handleNotificationClose}
+          onMarkAllRead={markAllNotificationsRead}
           onSearchSelect={handleGlobalSearchSelect}
           onSearchSubmit={handleGlobalSearchSubmit}
         />
@@ -5612,6 +5750,21 @@ export default function App(){
       />}
 
     </div>
+      {sessionWarningSeconds!==null && user && (
+        <div className={`session-timeout-backdrop ${theme==='dark'?'dark-mode':''}`} role="presentation">
+          <section className="session-timeout-dialog" role="alertdialog" aria-modal="true" aria-labelledby="session-timeout-title" aria-describedby="session-timeout-description">
+            <div className="session-timeout-icon"><Clock3/></div>
+            <span className="eyebrow">SECURITY NOTICE</span>
+            <h2 id="session-timeout-title">Your session is about to expire</h2>
+            <p id="session-timeout-description">Your session will expire in {sessionWarningSeconds>=60?`${Math.ceil(sessionWarningSeconds/60)} minute${Math.ceil(sessionWarningSeconds/60)===1?'':'s'}`:'less than a minute'} due to inactivity. Stay logged in to continue working in RÉROOM.</p>
+            <div className="session-timeout-countdown" aria-live="off"><strong>{String(Math.floor(sessionWarningSeconds/60)).padStart(2,'0')}:{String(sessionWarningSeconds%60).padStart(2,'0')}</strong><span>remaining</span></div>
+            <p className="session-timeout-unsaved">For your protection, you will be signed out automatically. Any unsaved changes may be lost.</p>
+            {sessionStayError&&<p className="session-timeout-error" role="alert">{sessionStayError}</p>}
+            <button type="button" className="session-timeout-stay" disabled={sessionStayBusy} onClick={confirmStayLoggedIn}>{sessionStayBusy?'Verifying session…':'Stay Logged In'}</button>
+          </section>
+        </div>
+      )}
+
       <ConfirmationDialog
         open={Boolean(confirmation)}
         title={confirmation?.title||''}
