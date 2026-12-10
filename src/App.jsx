@@ -3181,12 +3181,17 @@ function ReservationTimerCard({reservation,compact=false}){
   return <div className={`reservation-timer ${phase.toLowerCase()} ${compact?'compact':''}`}><div className="reservation-timer-icon">{phase==='ENDED'?<CheckCircle2/>:phase==='ENDING_SOON'?<AlertTriangle/>:<Clock3/>}</div><div className="reservation-timer-copy"><span className="reservation-timer-label">{phase==='UPCOMING'?'Starts in':phase==='IN_PROGRESS'?'Ends in':phase==='ENDING_SOON'?'Ending in':'Reservation ended'}</span>{phase==='ENDED'?<b className="reservation-timer-ended">Reservation time has ended.</b>:<b className="reservation-timer-value">{formatRemaining(remaining)}</b>}{phase==='ENDING_SOON'&&<span className="reservation-live"><i/> 5 MINUTES OR LESS REMAINING</span>}{phase==='IN_PROGRESS'&&<span className="reservation-live"><i/> IN PROGRESS</span>}</div></div>;
 }
 function ReservationReminderCenter({reservations,user}){
-  const [serverNowMs,setServerNowMs]=useState(null),[syncedAt,setSyncedAt]=useState(null),[tick,setTick]=useState(Date.now()),[notice,setNotice]=useState(null);
+  const [serverNowMs,setServerNowMs]=useState(null),[syncedAt,setSyncedAt]=useState(null),[tick,setTick]=useState(Date.now()),[noticeQueue,setNoticeQueue]=useState([]);
+  const discoveredKeys=useRef(new Set());
   useEffect(()=>{let cancelled=false;const sync=async()=>{try{const data=await api('/api/server-time');if(!cancelled){setServerNowMs(Number(data.serverNowMs));setSyncedAt(Date.now());}}catch{}};sync();const a=setInterval(sync,10000),b=setInterval(()=>setTick(Date.now()),1000);return()=>{cancelled=true;clearInterval(a);clearInterval(b);};},[]);
+
+  // Queue each eligible reminder once per tab. Toast dismissal is presentation
+  // only: it does not mark, delete, or otherwise modify notification history.
   useEffect(()=>{
     if(!user||hasAdminAccess(user.role)||serverNowMs==null)return;
     const now=serverNowMs+(tick-(syncedAt||tick));
     const approved=(reservations||[]).filter(r=>r.status==='APPROVED'&&Number(r.userId)===Number(user.id));
+    const discovered=[];
     for(const r of approved){
       const end=Number(r.endMs); if(!Number.isFinite(end))continue;
       let item=null;
@@ -3194,21 +3199,37 @@ function ReservationReminderCenter({reservations,user}){
       else if(now>=end) item={type:'END_ALARM',title:'Reservation Time Ended',message:`Your reservation for ${r.roomName} at ${r.building} has ended. Please leave the room and allow the next scheduled user to use the facility.`,urgent:true};
       if(!item)continue;
       const key=`orgroom-alarm-${r.dbId}-${item.type}-${end}`;
-      let already=false;
-      try{already=sessionStorage.getItem(key)==='1';if(!already)sessionStorage.setItem(key,'1');}catch{}
+      let already=discoveredKeys.current.has(key);
+      try{already=already||sessionStorage.getItem(key)==='1';if(!already)sessionStorage.setItem(key,'1');}catch{}
       if(already)continue;
-      setNotice(item);
+      discoveredKeys.current.add(key);
+      discovered.push({...item,key});
       if(item.urgent){
         try{if(typeof Notification!=='undefined'&&Notification.permission==='granted')new Notification(item.title,{body:item.message,tag:key});}catch{}
         try{const Ctx=window.AudioContext||window.webkitAudioContext;if(Ctx){const ctx=new Ctx();const osc=ctx.createOscillator(),gain=ctx.createGain();osc.frequency.value=880;gain.gain.value=.055;osc.connect(gain);gain.connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.22);}}catch{}
       }
-      break;
+    }
+    if(discovered.length){
+      setNoticeQueue(current=>{
+        const known=new Set(current.map(item=>item.key));
+        return [...current,...discovered.filter(item=>!known.has(item.key))];
+      });
     }
   },[reservations,user,serverNowMs,syncedAt,tick]);
-  if(!notice)return null;
-  return <div className={`reservation-toast ${notice.urgent?'reservation-toast-ended':'reservation-toast-warning'}`} role="alert" aria-live="assertive"><div className="reservation-toast-icon">{notice.urgent?<BellRing/>:<AlertTriangle/>}</div><div className="reservation-toast-copy"><b>{notice.title}</b><span>{notice.message}</span></div><button className="reservation-toast-close" aria-label="Dismiss notification" title="Dismiss" onClick={()=>setNotice(null)}><X/></button></div>;
-}
 
+  // Each visible toast owns a fresh ten-second timer. Queue advancement creates
+  // a new timer; cleanup prevents an older timer dismissing the next toast.
+  useEffect(()=>{
+    if(!noticeQueue.length)return undefined;
+    const activeKey=noticeQueue[0].key;
+    const timer=setTimeout(()=>setNoticeQueue(current=>current[0]?.key===activeKey?current.slice(1):current),10000);
+    return()=>clearTimeout(timer);
+  },[noticeQueue]);
+
+  const notice=noticeQueue[0];
+  if(!notice)return null;
+  return <div className={`reservation-toast ${notice.urgent?'reservation-toast-ended':'reservation-toast-warning'}`} role="alert" aria-live="assertive"><div className="reservation-toast-icon">{notice.urgent?<BellRing/>:<AlertTriangle/>}</div><div className="reservation-toast-copy"><b>{notice.title}</b><span>{notice.message}</span></div><button className="reservation-toast-close" aria-label="Dismiss notification" title="Dismiss" onClick={()=>setNoticeQueue(current=>current[0]?.key===notice.key?current.slice(1):current)}><X/></button></div>;
+}
 /* ============================================================
    MY RESERVATIONS / RESERVATIONS
    ============================================================ */
