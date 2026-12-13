@@ -3474,19 +3474,18 @@ function Calendar({
 /* ============================================================
    RESERVATION REMINDER / TIMER
    ============================================================ */
-function formatRemaining(ms){const total=Math.max(0,Math.floor(ms/1000));const h=Math.floor(total/3600),m=Math.floor((total%3600)/60),sec=total%60;return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(sec).padStart(2,'0')}`;}
-function reservationPhase(reservation,nowMs){
-  if(!reservation||reservation.status!=='APPROVED'||!Number.isFinite(Number(reservation.startMs))||!Number.isFinite(Number(reservation.endMs)))return'UNAVAILABLE';
-  const start=Number(reservation.startMs),end=Number(reservation.endMs);
-  if(nowMs<start)return'UPCOMING';
-  if(nowMs<end)return end-nowMs<=5*60*1000?'ENDING_SOON':'IN_PROGRESS';
-  return'ENDED';
-}
 function ReservationTimerCard({reservation,compact=false}){
-  const [serverNowMs,setServerNowMs]=useState(null),[syncedAt,setSyncedAt]=useState(null),[tick,setTick]=useState(Date.now());
-  useEffect(()=>{let cancelled=false;const sync=async()=>{try{const data=await api('/api/server-time');if(!cancelled){setServerNowMs(Number(data.serverNowMs));setSyncedAt(Date.now());}}catch{}};sync();const a=setInterval(sync,10000),b=setInterval(()=>setTick(Date.now()),1000);return()=>{cancelled=true;clearInterval(a);clearInterval(b);};},[]);
-  const now=serverNowMs==null?Date.now():serverNowMs+(tick-(syncedAt||tick)),phase=reservationPhase(reservation,now);if(phase==='UNAVAILABLE')return null;const start=Number(reservation.startMs),end=Number(reservation.endMs),remaining=phase==='UPCOMING'?start-now:phase==='IN_PROGRESS'||phase==='ENDING_SOON'?end-now:0;
-  return <div className={`reservation-timer ${phase.toLowerCase()} ${compact?'compact':''}`}><div className="reservation-timer-icon">{phase==='ENDED'?<CheckCircle2/>:phase==='ENDING_SOON'?<AlertTriangle/>:<Clock3/>}</div><div className="reservation-timer-copy"><span className="reservation-timer-label">{phase==='UPCOMING'?'Starts in':phase==='IN_PROGRESS'?'Ends in':phase==='ENDING_SOON'?'Ending in':'Reservation ended'}</span>{phase==='ENDED'?<b className="reservation-timer-ended">Reservation time has ended.</b>:<b className="reservation-timer-value">{formatRemaining(remaining)}</b>}{phase==='ENDING_SOON'&&<span className="reservation-live"><i/> 5 MINUTES OR LESS REMAINING</span>}{phase==='IN_PROGRESS'&&<span className="reservation-live"><i/> IN PROGRESS</span>}</div></div>;
+  // Scheduled reservation time is not proof that the room is being used.
+  // Show an elapsed timer only after the backend records an actual usage start.
+  const usage=reservation?.usage;
+  if(String(usage?.status||'').toUpperCase()!=='IN_USE'||!usage?.actualStartedAt)return null;
+  return <div className={`reservation-timer in_progress actual-usage ${compact?'compact':''}`} aria-label="Actual room usage timer">
+    <div className="reservation-timer-icon"><Clock3/></div>
+    <div className="reservation-timer-copy">
+      <span className="reservation-timer-label">Actual usage · In use</span>
+      <b className="reservation-timer-value"><UsageElapsedTimer usage={usage} compact/></b>
+    </div>
+  </div>;
 }
 function ReservationReminderCenter({reservations,user}){
   const [serverNowMs,setServerNowMs]=useState(null),[syncedAt,setSyncedAt]=useState(null),[tick,setTick]=useState(Date.now()),[notice,setNotice]=useState(null);
