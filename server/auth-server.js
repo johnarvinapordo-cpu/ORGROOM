@@ -10,7 +10,10 @@ import { MAX_ACCOUNT_CAPACITY, ACCOUNT_CAPACITY_LOCK_NAME } from './account-conf
 import { intervalsOverlap, sameRoomSameDate, validateAttendeeCapacity } from '../shared/reservation-rules.js';
 import { canCreateAccount, canManageAccount, canReviewReservation, isSystemAutoApprovedReservation } from '../shared/role-permissions.js';
 import { buildRoomAvailabilitySegments } from '../shared/availability-segments.js';
-import { canViewPersonFinderHistory, classifyApprovedPersonReservations, findApprovedPersonReservationsAt } from '../shared/person-finder.js';
+import { canViewPersonFinderHistory } from '../shared/person-finder.js';
+import { classifyPersonScheduleWindow, dateAddDaysISO, dedupeInstructorRows, expandWeeklyScheduleRows, normalizeInstructorName } from '../shared/teacher-schedules.js';
+import { isWithinApprovedUsageWindow } from '../shared/room-usage.js';
+import { classifyScheduleTimeStatus } from '../shared/campus-calendar.js';
 import {
   RESERVATION_WINDOW_START_MINUTES as DEFAULT_RESERVATION_START_MINUTES,
   RESERVATION_WINDOW_END_MINUTES as DEFAULT_RESERVATION_END_MINUTES,
@@ -634,11 +637,33 @@ function mapReservation(row) {
     startReminderStatus: row.start_reminder_status || 'PENDING',
     startReminderSentAt: toUtcIso(row.start_reminder_sent_at),
     endReminderStatus: row.end_reminder_status || 'PENDING',
-    endReminderSentAt: toUtcIso(row.end_reminder_sent_at)
+    endReminderSentAt: toUtcIso(row.end_reminder_sent_at),
+    usage: row.usage_status ? {
+      status: row.usage_status,
+      checkedAt: toUtcIso(row.checked_at),
+      actualStartedAt: toUtcIso(row.actual_started_at),
+      actualEndedAt: toUtcIso(row.actual_ended_at),
+      startedByUserId: row.started_by_user_id == null ? null : Number(row.started_by_user_id),
+      endedByUserId: row.ended_by_user_id == null ? null : Number(row.ended_by_user_id),
+      startMethod: row.start_method || (row.usage_status === 'CHECKED_IN' ? 'LEGACY_ADMIN_CHECK_IN' : ''),
+      note: row.usage_note || ''
+    } : { status: 'NOT_CHECKED', checkedAt: null, actualStartedAt: null, actualEndedAt: null, startedByUserId: null, endedByUserId: null, startMethod: '', note: '' }
   };
 }
 function mapUsageCheck(row) {
-  return { id:Number(row.id || row.usage_id), reservationId:Number(row.reservation_id), status:row.usage_status || 'NOT_CHECKED', checkedAt:toUtcIso(row.checked_at), checkedBy:row.checked_by_name || '', checkedByEmail:row.checked_by_email || '', note:row.usage_note || row.note || '', createdAt:toUtcIso(row.usage_created_at || row.created_at), updatedAt:toUtcIso(row.usage_updated_at || row.updated_at) };
+  return {
+    id:Number(row.id || row.usage_id), reservationId:Number(row.reservation_id),
+    status:row.usage_status || 'NOT_CHECKED', checkedAt:toUtcIso(row.checked_at),
+    actualStartedAt:toUtcIso(row.actual_started_at), actualEndedAt:toUtcIso(row.actual_ended_at),
+    startedBy:row.started_by_name || '', startedByEmail:row.started_by_email || '',
+    endedBy:row.ended_by_name || '', endedByEmail:row.ended_by_email || '',
+    startedByUserId:row.started_by_user_id == null ? null : Number(row.started_by_user_id),
+    endedByUserId:row.ended_by_user_id == null ? null : Number(row.ended_by_user_id),
+    startMethod:row.start_method || (row.usage_status === 'CHECKED_IN' ? 'LEGACY_ADMIN_CHECK_IN' : ''),
+    checkedBy:row.checked_by_name || '', checkedByEmail:row.checked_by_email || '',
+    note:row.usage_note || row.note || '', createdAt:toUtcIso(row.usage_created_at || row.created_at),
+    updatedAt:toUtcIso(row.usage_updated_at || row.updated_at)
+  };
 }
 function mapWeekly(row) { return { id: Number(row.id), facilityId: row.facility_id, dayOfWeek: row.day_of_week, startTime: String(row.start_time).slice(0,5), endTime: String(row.end_time).slice(0,5), activityName: row.activity_name, organizationName: row.organization_name || row.program || '', courseCode: row.course_code || '', courseTitle: row.course_title || row.activity_name || '', program: row.program || '', yearBlock: row.year_block || '', instructor: row.instructor || '', termStart: row.term_start ? String(row.term_start).slice(0,10) : '', termEnd: row.term_end ? String(row.term_end).slice(0,10) : '', termDatesText: row.term_dates_text || '', sourceSheet: row.source_sheet || '', description: row.description || '', isActive: Boolean(row.is_active) }; }
 
@@ -1844,6 +1869,13 @@ app.patch('/api/super-admin/weekly-schedules/:id', async (req, res) => {
       }
       const row = await dbTransaction(async connection=>{const query=queryForConnection(connection);
       await query(`UPDATE weekly_room_schedules SET facility_id=?,day_of_week=?,start_time=?,end_time=?,activity_name=?,course_code=?,course_title=?,program=?,year_block=?,instructor=?,term_start=?,term_end=?,term_dates_text=?,is_active=? WHERE id=?`,[merged.facilityId,merged.dayOfWeek,merged.startTime,merged.endTime,merged.activityName,merged.courseCode,merged.courseTitle,merged.program,merged.yearBlock,merged.instructor,merged.termStart,merged.termEnd,merged.termDatesText,merged.isActive ? 1 : 0,id]);
+      // If the display instructor is materially changed, clear an existing
+      // account association rather than silently attaching the new name to the
+      // previous Teacher. This remains compatible before the optional column
+      // migration because SELECT * only exposes the property when it exists.
+      if (Object.prototype.hasOwnProperty.call(current, 'instructor_user_id') && normalizeInstructorName(current.instructor) !== normalizeInstructorName(merged.instructor)) {
+        await query('UPDATE weekly_room_schedules SET instructor_user_id=NULL WHERE id=?', [id]);
+      }
       for(const facilityId of new Set([Number(current.facility_id),Number(merged.facilityId)])){if(!facilityId)continue;await query(`UPDATE facilities SET schedule_configured=(SELECT CASE WHEN COUNT(*)>0 THEN 1 ELSE 0 END FROM weekly_room_schedules WHERE facility_id=? AND is_active=1) WHERE id=?`,[facilityId,facilityId]);}
       const updated=(await query('SELECT * FROM weekly_room_schedules WHERE id=?',[id]))[0];
       await writeAuditEvent({actor,action:'WEEKLY_SCHEDULE_UPDATED',entityType:'WEEKLY_ROOM_SCHEDULE',entityId:id,previousValues:mapWeekly(current),newValues:merged,reason},query);return updated;
@@ -2309,7 +2341,7 @@ app.post('/api/notifications/read-all',async(req,res)=>{
 });
 
 app.get('/api/facilities',async(req,res)=>{try{if(!await requireAuth(req,res))return;res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const rows=await dbQuery('SELECT * FROM facilities WHERE COALESCE(is_archived,0)=0 ORDER BY building,name');res.json(rows.map(mapFacility));}catch(e){res.status(500).json({message:'Unable to load facilities.'})}});
-app.get('/api/reservations',async(req,res)=>{try{const user=await requireAuth(req,res);if(!user)return;res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const isAdmin=isAdminRole(user.role);const rows=await dbQuery(`SELECT r.*, f.name AS facility_lookup_name, f.type AS facility_type, f.image_url AS facility_image_url, du.name AS decision_by_name, du.email AS decision_by_email, sr.delivery_status AS start_reminder_status, sr.sent_at AS start_reminder_sent_at, er.delivery_status AS end_reminder_status, er.sent_at AS end_reminder_sent_at FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id LEFT JOIN users du ON du.id=r.decision_by_user_id LEFT JOIN reservation_reminders sr ON sr.reservation_id=r.id AND sr.reminder_type='START' LEFT JOIN reservation_reminders er ON er.reservation_id=r.id AND er.reminder_type='END' WHERE ?=1 OR r.user_id=? OR (r.user_id IS NULL AND LOWER(r.user_email)=LOWER(?)) ORDER BY r.id DESC`,[isAdmin?1:0,user.id,user.email]);res.json(rows.map(mapReservation));}catch(e){res.status(500).json({message:'Unable to load reservations.'})}});
+app.get('/api/reservations',async(req,res)=>{try{const user=await requireAuth(req,res);if(!user)return;res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const isAdmin=isAdminRole(user.role);const rows=await dbQuery(`SELECT r.*, f.name AS facility_lookup_name, f.type AS facility_type, f.image_url AS facility_image_url, du.name AS decision_by_name, du.email AS decision_by_email, sr.delivery_status AS start_reminder_status, sr.sent_at AS start_reminder_sent_at, er.delivery_status AS end_reminder_status, er.sent_at AS end_reminder_sent_at, uc.usage_status,uc.checked_at,uc.actual_started_at,uc.actual_ended_at,uc.started_by_user_id,uc.ended_by_user_id,uc.start_method,uc.note AS usage_note FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id LEFT JOIN users du ON du.id=r.decision_by_user_id LEFT JOIN reservation_reminders sr ON sr.reservation_id=r.id AND sr.reminder_type='START' LEFT JOIN reservation_reminders er ON er.reservation_id=r.id AND er.reminder_type='END' LEFT JOIN room_usage_checks uc ON uc.reservation_id=r.id WHERE ?=1 OR r.user_id=? OR (r.user_id IS NULL AND LOWER(r.user_email)=LOWER(?)) ORDER BY r.id DESC`,[isAdmin?1:0,user.id,user.email]);res.json(rows.map(mapReservation));}catch(e){res.status(500).json({message:'Unable to load reservations.'})}});
 
 app.get('/api/weekly-room-schedules',async(req,res)=>{try{if(!await requireAuth(req,res))return;res.set('Cache-Control','no-store, no-cache, must-revalidate, proxy-revalidate');res.set('Pragma','no-cache');const rows=await dbQuery(`SELECT w.* FROM weekly_room_schedules w INNER JOIN facilities f ON f.id=w.facility_id WHERE COALESCE(f.is_archived,0)=0 AND w.is_active=1 AND HOUR(w.start_time)<24 AND HOUR(w.end_time)<24 AND w.end_time>w.start_time AND UPPER(TRIM(w.activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY') AND UPPER(TRIM(w.activity_name)) NOT LIKE 'APPROVED BY:%' ORDER BY w.facility_id,w.day_of_week,w.start_time`);res.json(rows.map(mapWeekly));}catch(e){res.status(500).json({message:'Unable to load recurring room schedules.'})}});
 
@@ -2325,7 +2357,7 @@ app.get('/api/facility-availability', async (req, res) => {
     if (!user) return;
     const startDate = String(req.query.startDate || '').trim();
     const endDate = String(req.query.endDate || '').trim();
-    const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && !Number.isNaN(Date.parse(`${value}T12:00:00Z`));
+    const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T12:00:00Z`)) && new Date(`${value}T12:00:00Z`).toISOString().slice(0,10) === value;
     if (!validDate(startDate) || !validDate(endDate) || endDate < startDate) {
       return res.status(400).json({ message: 'A valid availability date range is required.' });
     }
@@ -2410,32 +2442,357 @@ app.get('/api/facility-availability', async (req, res) => {
   }
 });
 
-function formatMinuteClock(minutes) {
-  const value = Number(minutes);
-  const hour24 = Math.floor(value / 60);
-  const minute = value % 60;
-  const hour12 = hour24 % 12 || 12;
-  return `${String(hour12).padStart(2,'0')}:${String(minute).padStart(2,'0')} ${hour24 >= 12 ? 'PM' : 'AM'}`;
+// Expand real recurring Teacher timetables from weekly_room_schedules for the
+// requested Manila calendar range. The existing instructor text remains the
+// source of display names; instructor_user_id is used only when already present.
+async function loadWeeklyCalendarRows(startDate, endDate) {
+  return dbQuery(
+    `SELECT w.*, f.name AS facility_name, f.building AS facility_building,
+            f.floor AS facility_floor
+     FROM weekly_room_schedules w
+     INNER JOIN facilities f ON f.id=w.facility_id
+     WHERE COALESCE(f.is_archived,0)=0
+       AND w.is_active=1
+       AND TRIM(COALESCE(w.instructor,''))<>''
+       AND HOUR(w.start_time)<24 AND HOUR(w.end_time)<24
+       AND w.end_time>w.start_time
+       AND UPPER(TRIM(w.day_of_week)) IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY')
+       AND UPPER(TRIM(w.activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY')
+       AND UPPER(TRIM(w.activity_name)) NOT LIKE 'APPROVED BY:%'
+       AND (w.term_start IS NULL OR w.term_start<=?)
+       AND (w.term_end IS NULL OR w.term_end>=?)
+     ORDER BY w.instructor,w.day_of_week,w.start_time,w.id`,
+    [endDate, startDate]
+  );
 }
 
-// Person Finder: reservation-based scheduled locations only. This endpoint
-// intentionally returns no email, purpose, attendee, decision, or auth fields.
-function personFinderValidDate(value) {
-  const text = String(value || '');
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return false;
-  const date = new Date(`${text}T12:00:00Z`);
-  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === text;
+// Search the active timetable directory independently of the current term
+// window. A historical/expired active timetable name remains searchable, but
+// expandWeeklyScheduleRows will only display occurrences within its real term
+// dates, so it cannot create a current location from an expired schedule.
+async function loadWeeklyDirectoryRows() {
+  return dbQuery(
+    `SELECT w.*, f.name AS facility_name, f.building AS facility_building,
+            f.floor AS facility_floor
+     FROM weekly_room_schedules w
+     INNER JOIN facilities f ON f.id=w.facility_id
+     WHERE COALESCE(f.is_archived,0)=0
+       AND w.is_active=1
+       AND TRIM(COALESCE(w.instructor,''))<>''
+       AND HOUR(w.start_time)<24 AND HOUR(w.end_time)<24
+       AND w.end_time>w.start_time
+       AND UPPER(TRIM(w.day_of_week)) IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY')
+       AND UPPER(TRIM(w.activity_name)) NOT IN ('MONDAY','TUESDAY','WEDNESDAY','THURSDAY','FRIDAY','SATURDAY','SUNDAY')
+       AND UPPER(TRIM(w.activity_name)) NOT LIKE 'APPROVED BY:%'
+     ORDER BY w.instructor,w.day_of_week,w.start_time,w.id`
+  );
 }
-function personFinderValidClock(value) {
-  const match = String(value || '').match(/^(\d{2}):(\d{2})$/);
-  if (!match) return false;
-  const hour = Number(match[1]), minute = Number(match[2]);
-  return hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59;
+
+function publicTeacherSchedule(item) {
+  if (!item) return item;
+  // Expose the timetable row identifier only on the owner's own occurrence;
+  // the API still enforces ownership for every private-note operation.
+  const { instructorUserId, ...publicItem } = item;
+  if (!item.isOwn) delete publicItem.weeklyScheduleId;
+  return publicItem;
 }
-function personFinderDateTime(date, minutes) {
-  return `${date}T${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
+
+function publicPersonTimeline(timeline) {
+  return {
+    ...timeline,
+    previous: (timeline.previous || []).map(publicTeacherSchedule),
+    current: (timeline.current || []).map(publicTeacherSchedule),
+    upcoming: (timeline.upcoming || []).map(publicTeacherSchedule)
+  };
 }
-function personFinderReservationShape(row) {
+
+// Lightweight date counts let Month view mark dates with both recurring
+// Teacher timetable entries and active Teacher reservation records.
+app.get('/api/calendar/schedule-dates', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    const startDate = String(req.query.startDate || '').slice(0, 10);
+    const endDate = String(req.query.endDate || '').slice(0, 10);
+    const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T12:00:00Z`)) && new Date(`${value}T12:00:00Z`).toISOString().slice(0,10) === value;
+    if (!validDate(startDate) || !validDate(endDate) || endDate < startDate) return res.status(400).json({ message: 'A valid calendar date range is required.' });
+    const span = Math.floor((Date.parse(`${endDate}T12:00:00Z`) - Date.parse(`${startDate}T12:00:00Z`)) / 86400000) + 1;
+    if (span > 45) return res.status(400).json({ message: 'Calendar date ranges are limited to 45 days.' });
+    const reservationRows = await dbQuery(
+      `SELECT r.reservation_date,COUNT(*) AS schedule_count
+       FROM reservations r LEFT JOIN users u ON u.id=r.user_id OR (r.user_id IS NULL AND LOWER(u.email)=LOWER(r.user_email))
+       WHERE r.reservation_date BETWEEN ? AND ?
+         AND UPPER(TRIM(r.status)) IN ('PENDING','APPROVED')
+         AND (UPPER(TRIM(COALESCE(NULLIF(u.role,''),NULLIF(r.user_role,''),'TEACHER')))='TEACHER' OR r.user_id=? OR (r.user_id IS NULL AND LOWER(r.user_email)=LOWER(?)))
+       GROUP BY r.reservation_date`,
+      [startDate, endDate, Number(actor.id), String(actor.email || '')]
+    );
+    const counts = Object.fromEntries(reservationRows.map(row => [String(row.reservation_date).slice(0,10), Number(row.schedule_count)]));
+    const weeklyRows = await loadWeeklyCalendarRows(startDate, endDate);
+    const weeklyOccurrences = expandWeeklyScheduleRows(weeklyRows, startDate, endDate);
+    for (const item of weeklyOccurrences) counts[item.date] = Number(counts[item.date] || 0) + 1;
+    res.set('Cache-Control', 'no-store');
+    res.json({ counts });
+  } catch (error) {
+    console.error(`RÉROOM calendar date counts failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to load campus schedule indicators.' });
+  }
+});
+
+// Authenticated campus schedule feed. It exposes only timetable/reservation
+// scheduling fields; personal notes, account contact details and auth fields
+// are never returned. PENDING and APPROVED reservations remain distinct.
+app.get('/api/calendar/schedules', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    const startDate = String(req.query.startDate || req.query.date || '').slice(0, 10);
+    const endDate = String(req.query.endDate || startDate).slice(0, 10);
+    const validDate = value => /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(`${value}T12:00:00Z`)) && new Date(`${value}T12:00:00Z`).toISOString().slice(0,10) === value;
+    if (!validDate(startDate) || !validDate(endDate) || endDate < startDate) return res.status(400).json({ message: 'A valid schedule date range is required.' });
+    const span = Math.floor((Date.parse(`${endDate}T12:00:00Z`) - Date.parse(`${startDate}T12:00:00Z`)) / 86400000) + 1;
+    if (span > 45) return res.status(400).json({ message: 'Schedule ranges are limited to 45 days.' });
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+
+    const rows = await dbQuery(
+      `SELECT r.id,r.user_id,r.user_email,r.user_role,r.user_name,r.reservation_date,r.time_slot,
+              r.room_name,r.building,r.facility_id,r.purpose,r.attendees,r.event_type,r.status,
+              COALESCE(NULLIF(u.name,''),NULLIF(r.user_name,''),'Teacher') AS owner_name,
+              COALESCE(NULLIF(u.role,''),NULLIF(r.user_role,''),'TEACHER') AS owner_role,
+              f.name AS facility_name,f.building AS facility_building
+       FROM reservations r
+       LEFT JOIN users u ON u.id=r.user_id
+       LEFT JOIN facilities f ON f.id=r.facility_id
+       WHERE r.reservation_date BETWEEN ? AND ?
+         AND UPPER(TRIM(r.status)) IN ('PENDING','APPROVED')
+         AND (UPPER(TRIM(COALESCE(NULLIF(u.role,''),NULLIF(r.user_role,''),'TEACHER')))='TEACHER' OR r.user_id=? OR (r.user_id IS NULL AND LOWER(r.user_email)=LOWER(?)))
+       ORDER BY r.reservation_date ASC,r.time_slot ASC,r.id ASC`,
+      [startDate, endDate, Number(actor.id), String(actor.email || '')]
+    );
+    const today = manilaTodayISO();
+    const nowMinutes = manilaCurrentMinutes();
+    const weeklyRows = await loadWeeklyCalendarRows(startDate, endDate);
+    const weeklySchedules = expandWeeklyScheduleRows(weeklyRows, startDate, endDate).map(item => ({
+      ...item,
+      isOwn: Number(item.instructorUserId) === Number(actor.id),
+      timeStatus: classifyScheduleTimeStatus({ date: item.date, startMinutes: item.startMinutes, endMinutes: item.endMinutes, today, nowMinutes })
+    }));
+    const reservationSchedules = rows.map(row => {
+      const date = String(row.reservation_date).slice(0, 10);
+      const [startMinutes, endMinutes] = timeSlotParts(row.time_slot);
+      const timeStatus = classifyScheduleTimeStatus({ date, startMinutes, endMinutes, today, nowMinutes });
+      const own = Number(row.user_id) === Number(actor.id) || (row.user_id == null && normalizeEmail(actor.email) === normalizeEmail(row.user_email));
+      return {
+        id: Number(row.id), reservationId: Number(row.id),
+        teacherName: String(row.owner_name || 'Teacher'), date, timeSlot: row.time_slot || '',
+        startMinutes: Number.isFinite(startMinutes) ? startMinutes : null,
+        endMinutes: Number.isFinite(endMinutes) ? endMinutes : null,
+        startTime: String(row.time_slot || '').split(/\s*-\s*/)[0] || '',
+        endTime: String(row.time_slot || '').split(/\s*-\s*/)[1] || '',
+        building: row.facility_building || row.building || 'Building not specified',
+        roomName: row.facility_name || row.room_name || 'Room not specified',
+        facilityId: row.facility_id == null ? null : Number(row.facility_id),
+        purpose: String(row.purpose || '').slice(0, 300), attendees: Number(row.attendees || 0), eventType: String(row.event_type || 'Other'), activityName: String(row.purpose || '').slice(0, 300),
+        approvalStatus: String(row.status || '').toUpperCase(), scheduleType: 'RESERVATION',
+        timeStatus, isOwn: Boolean(own), instructorUserId: row.user_id == null ? null : Number(row.user_id)
+      };
+    });
+
+    // When a reservation exactly represents a registered weekly class, show
+    // the reservation once with its real approval status. Pending requests are
+    // never merged away, so users can distinguish them from recurring classes.
+    const weeklyKeys = new Set();
+    for (const reservation of reservationSchedules) {
+      if (reservation.approvalStatus !== 'APPROVED') continue;
+      const key = weeklySchedules.find(item => item.date === reservation.date &&
+        item.startMinutes === reservation.startMinutes && item.endMinutes === reservation.endMinutes &&
+        ((reservation.instructorUserId != null && item.instructorUserId === reservation.instructorUserId) ||
+         (normalizeInstructorName(item.teacherName) && normalizeInstructorName(item.teacherName) === normalizeInstructorName(reservation.teacherName))) &&
+        ((item.facilityId != null && reservation.facilityId != null && item.facilityId === reservation.facilityId) ||
+         (String(item.building).toLowerCase() === String(reservation.building).toLowerCase() && String(item.roomName).toLowerCase() === String(reservation.roomName).toLowerCase()))
+      );
+      if (key) weeklyKeys.add(key.id);
+    }
+    const schedules = [
+      ...weeklySchedules.filter(item => !weeklyKeys.has(item.id)),
+      ...reservationSchedules
+    ].sort((a, b) => a.date.localeCompare(b.date) || (a.startMinutes ?? 99999) - (b.startMinutes ?? 99999) || String(a.teacherName).localeCompare(String(b.teacherName)) || String(a.id).localeCompare(String(b.id)));
+    res.json({ startDate, endDate, timeZone: ORGROOM_TIME_ZONE, schedules: schedules.map(publicTeacherSchedule) });
+  } catch (error) {
+    console.error(`RÉROOM calendar schedule query failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to load campus schedules right now.' });
+  }
+});
+
+async function getOwnedReservationForNote(actor, reservationId) {
+  const rows = await dbQuery(
+    'SELECT id,user_id,user_email FROM reservations WHERE id=? LIMIT 1',
+    [reservationId]
+  );
+  const reservation = rows[0];
+  if (!reservation) return { error: { status: 404, message: 'Reservation not found.' } };
+  if (!userOwnsReservation(actor, reservation)) return { error: { status: 403, message: 'Only the reservation owner can access this personal note.' } };
+  return { reservation };
+}
+
+app.get('/api/reservations/:id/personal-note', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    const reservationId = Number(String(req.params.id).replace(/^OR-/i, ''));
+    if (!Number.isInteger(reservationId) || reservationId <= 0) return res.status(400).json({ message: 'Invalid reservation reference.' });
+    const owned = await getOwnedReservationForNote(actor, reservationId);
+    if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    const rows = await dbQuery(
+      'SELECT id,reservation_id,note_text,created_at,updated_at FROM reservation_personal_notes WHERE reservation_id=? AND owner_user_id=? LIMIT 1',
+      [reservationId, Number(actor.id)]
+    );
+    const note = rows[0] ? { id: Number(rows[0].id), content: rows[0].note_text, createdAt: toUtcIso(rows[0].created_at), updatedAt: toUtcIso(rows[0].updated_at) } : null;
+    res.set('Cache-Control', 'no-store');
+    res.json({ note });
+  } catch (error) {
+    console.error(`RÉROOM personal note read failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to load your personal note.' });
+  }
+});
+
+app.put('/api/reservations/:id/personal-note', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    const reservationId = Number(String(req.params.id).replace(/^OR-/i, ''));
+    if (!Number.isInteger(reservationId) || reservationId <= 0) return res.status(400).json({ message: 'Invalid reservation reference.' });
+    const owned = await getOwnedReservationForNote(actor, reservationId);
+    if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    if (!isOwnedScheduleOccurrence(owned.schedule, occurrenceDate)) return res.status(400).json({ message: 'The selected date is not an occurrence of this weekly schedule.' });
+    const content = String(req.body?.content ?? '').trim();
+    if (!content) return res.status(400).json({ message: 'Enter a note before saving.' });
+    if (content.length > 5000) return res.status(400).json({ message: 'Personal notes cannot exceed 5,000 characters.' });
+    await dbQuery(
+      `INSERT INTO reservation_personal_notes (reservation_id,owner_user_id,note_text)
+       VALUES (?,?,?) ON DUPLICATE KEY UPDATE note_text=VALUES(note_text),updated_at=CURRENT_TIMESTAMP`,
+      [reservationId, Number(actor.id), content]
+    );
+    await writeAuditEvent({ actor, action: 'RESERVATION_PERSONAL_NOTE_SAVED', entityType: 'RESERVATION', entityId: reservationId, newValues: { personalNoteSaved: true, characterCount: content.length } });
+    const rows = await dbQuery('SELECT id,note_text,created_at,updated_at FROM reservation_personal_notes WHERE reservation_id=? AND owner_user_id=? LIMIT 1', [reservationId, Number(actor.id)]);
+    const row = rows[0];
+    res.json({ note: { id: Number(row.id), content: row.note_text, createdAt: toUtcIso(row.created_at), updatedAt: toUtcIso(row.updated_at) }, message: 'Personal note saved privately.' });
+  } catch (error) {
+    console.error(`RÉROOM personal note save failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to save your personal note.' });
+  }
+});
+
+app.delete('/api/reservations/:id/personal-note', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    const reservationId = Number(String(req.params.id).replace(/^OR-/i, ''));
+    if (!Number.isInteger(reservationId) || reservationId <= 0) return res.status(400).json({ message: 'Invalid reservation reference.' });
+    const owned = await getOwnedReservationForNote(actor, reservationId);
+    if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    const result = await dbQuery('DELETE FROM reservation_personal_notes WHERE reservation_id=? AND owner_user_id=?', [reservationId, Number(actor.id)]);
+    if (result.affectedRows) await writeAuditEvent({ actor, action: 'RESERVATION_PERSONAL_NOTE_DELETED', entityType: 'RESERVATION', entityId: reservationId, previousValues: { personalNoteSaved: true }, newValues: { personalNoteSaved: false } });
+    res.json({ message: 'Personal note deleted.' });
+  } catch (error) {
+    console.error(`RÉROOM personal note delete failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to delete your personal note.' });
+  }
+});
+
+async function getOwnedWeeklyScheduleForNote(actor, scheduleId) {
+  const rows = await dbQuery(
+    'SELECT id,instructor_user_id,day_of_week,term_start,term_end FROM weekly_room_schedules WHERE id=? AND is_active=1 LIMIT 1',
+    [scheduleId]
+  );
+  const schedule = rows[0];
+  if (!schedule) return { error: { status: 404, message: 'Weekly schedule not found.' } };
+  if (Number(schedule.instructor_user_id) !== Number(actor.id)) {
+    return { error: { status: 403, message: 'Only the assigned schedule owner can access this personal note.' } };
+  }
+  return { schedule };
+}
+
+function validOccurrenceDate(value) {
+  const date = String(value || '').slice(0, 10);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(Date.parse(`${date}T12:00:00Z`)) && new Date(`${date}T12:00:00Z`).toISOString().slice(0, 10) === date ? date : '';
+}
+
+function isOwnedScheduleOccurrence(schedule, date) {
+  const weekday = new Date(`${date}T12:00:00Z`).toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' }).toUpperCase();
+  const termStart = schedule.term_start ? String(schedule.term_start).slice(0, 10) : '';
+  const termEnd = schedule.term_end ? String(schedule.term_end).slice(0, 10) : '';
+  return weekday === String(schedule.day_of_week || '').trim().toUpperCase() && (!termStart || date >= termStart) && (!termEnd || date <= termEnd);
+}
+
+app.get('/api/weekly-room-schedules/:id/personal-note', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    const scheduleId = Number(req.params.id);
+    const occurrenceDate = validOccurrenceDate(req.query.date);
+    if (!Number.isInteger(scheduleId) || scheduleId <= 0 || !occurrenceDate) return res.status(400).json({ message: 'A valid weekly schedule and occurrence date are required.' });
+    const owned = await getOwnedWeeklyScheduleForNote(actor, scheduleId);
+    if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    if (!isOwnedScheduleOccurrence(owned.schedule, occurrenceDate)) return res.status(400).json({ message: 'The selected date is not an occurrence of this weekly schedule.' });
+    const rows = await dbQuery('SELECT id,note_text,created_at,updated_at FROM weekly_schedule_personal_notes WHERE weekly_schedule_id=? AND owner_user_id=? AND occurrence_date=? LIMIT 1', [scheduleId, Number(actor.id), occurrenceDate]);
+    const row = rows[0];
+    res.set('Cache-Control', 'no-store');
+    res.json({ note: row ? { id: Number(row.id), content: row.note_text, createdAt: toUtcIso(row.created_at), updatedAt: toUtcIso(row.updated_at) } : null });
+  } catch (error) {
+    console.error(`RÉROOM weekly personal note read failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to load your personal note.' });
+  }
+});
+
+app.put('/api/weekly-room-schedules/:id/personal-note', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    const scheduleId = Number(req.params.id);
+    const occurrenceDate = validOccurrenceDate(req.body?.date);
+    if (!Number.isInteger(scheduleId) || scheduleId <= 0 || !occurrenceDate) return res.status(400).json({ message: 'A valid weekly schedule and occurrence date are required.' });
+    const owned = await getOwnedWeeklyScheduleForNote(actor, scheduleId);
+    if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    const content = String(req.body?.content ?? '').trim();
+    if (!content) return res.status(400).json({ message: 'Enter a note before saving.' });
+    if (content.length > 5000) return res.status(400).json({ message: 'Personal notes cannot exceed 5,000 characters.' });
+    await dbQuery(`INSERT INTO weekly_schedule_personal_notes (weekly_schedule_id,owner_user_id,occurrence_date,note_text) VALUES (?,?,?,?) ON DUPLICATE KEY UPDATE note_text=VALUES(note_text),updated_at=CURRENT_TIMESTAMP`, [scheduleId, Number(actor.id), occurrenceDate, content]);
+    await writeAuditEvent({ actor, action: 'WEEKLY_SCHEDULE_PERSONAL_NOTE_SAVED', entityType: 'WEEKLY_ROOM_SCHEDULE', entityId: scheduleId, newValues: { occurrenceDate, personalNoteSaved: true, characterCount: content.length } });
+    const rows = await dbQuery('SELECT id,note_text,created_at,updated_at FROM weekly_schedule_personal_notes WHERE weekly_schedule_id=? AND owner_user_id=? AND occurrence_date=? LIMIT 1', [scheduleId, Number(actor.id), occurrenceDate]);
+    const row = rows[0];
+    res.json({ note: { id: Number(row.id), content: row.note_text, createdAt: toUtcIso(row.created_at), updatedAt: toUtcIso(row.updated_at) }, message: 'Personal note saved privately.' });
+  } catch (error) {
+    console.error(`RÉROOM weekly personal note save failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to save your personal note.' });
+  }
+});
+
+app.delete('/api/weekly-room-schedules/:id/personal-note', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    const scheduleId = Number(req.params.id);
+    const occurrenceDate = validOccurrenceDate(req.query.date);
+    if (!Number.isInteger(scheduleId) || scheduleId <= 0 || !occurrenceDate) return res.status(400).json({ message: 'A valid weekly schedule and occurrence date are required.' });
+    const owned = await getOwnedWeeklyScheduleForNote(actor, scheduleId);
+    if (owned.error) return res.status(owned.error.status).json({ message: owned.error.message });
+    if (!isOwnedScheduleOccurrence(owned.schedule, occurrenceDate)) return res.status(400).json({ message: 'The selected date is not an occurrence of this weekly schedule.' });
+    const result = await dbQuery('DELETE FROM weekly_schedule_personal_notes WHERE weekly_schedule_id=? AND owner_user_id=? AND occurrence_date=?', [scheduleId, Number(actor.id), occurrenceDate]);
+    if (result.affectedRows) await writeAuditEvent({ actor, action: 'WEEKLY_SCHEDULE_PERSONAL_NOTE_DELETED', entityType: 'WEEKLY_ROOM_SCHEDULE', entityId: scheduleId, previousValues: { occurrenceDate, personalNoteSaved: true }, newValues: { personalNoteSaved: false } });
+    res.json({ message: 'Personal note deleted.' });
+  } catch (error) {
+    console.error(`RÉROOM weekly personal note delete failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to delete your personal note.' });
+  }
+});
+
+// Person Finder combines approved reservation schedules with real recurring
+// timetable entries. It never represents a schedule as proof of attendance.
+function personFinderAddDaysISO(value, days) {
+  return dateAddDaysISO(value, days);
+}
+function personFinderReservationShape(row, teacherName = '') {
   const [start, end] = timeSlotParts(row.time_slot);
   return {
     id: Number(row.id), date: String(row.reservation_date).slice(0, 10),
@@ -2443,69 +2800,209 @@ function personFinderReservationShape(row) {
     endTime: String(row.time_slot || '').split(/\s*-\s*/)[1] || '',
     startMinutes: Number.isFinite(start) ? start : null,
     endMinutes: Number.isFinite(end) ? end : null,
-    building: row.facility_building || row.building || '',
+    building: row.facility_building || row.building || 'Building not specified',
     roomName: row.facility_name || row.room_name || 'Room not specified',
     facilityId: row.facility_id == null ? null : Number(row.facility_id),
-    floor: row.facility_floor || '', status: 'APPROVED'
+    floor: row.facility_floor || '',
+    teacherName: String(teacherName || row.user_name || 'Teacher'),
+    purpose: String(row.purpose || '').slice(0, 300),
+    activityName: String(row.purpose || '').slice(0, 300),
+    approvalStatus: 'APPROVED', status: 'APPROVED', scheduleType: 'RESERVATION',
+    isOwn: Boolean(row.is_own)
   };
 }
-app.get('/api/person-finder/filters', async (req, res) => {
-  try {
-    const actor = await requireAuth(req, res);
-    if (!actor) return;
-    if (!['TEACHER', 'ADMIN', 'SUPER_ADMIN'].includes(normalizeRole(actor.role))) return res.status(403).json({ message: 'You are not allowed to use Person Finder.' });
-    const rows = await dbQuery(`SELECT id,name,building FROM facilities WHERE COALESCE(is_archived,0)=0 ORDER BY building,name`);
-    const buildings = [...new Set(rows.map(row => String(row.building || '').trim()).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
-    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
-    res.json({ buildings, rooms: rows.map(row => ({ id: Number(row.id), name: row.name, building: row.building || '' })) });
-  } catch (error) {
-    console.error(`Person Finder filters failed: ${error.message || error}`);
-    res.status(500).json({ message: 'Unable to load building and room filters.' });
-  }
-});
+
+async function loadPersonFinderReservations({ startDate, endDate, userId, email, teacherName, actor }) {
+  const rows = await dbQuery(
+    `SELECT r.id,r.user_id,r.user_email,r.user_name,r.reservation_date,r.time_slot,r.status,
+            r.room_name,r.building,r.facility_id,r.purpose,
+            f.name AS facility_name,f.building AS facility_building,f.floor AS facility_floor
+     FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id
+     WHERE (r.user_id=? OR (r.user_id IS NULL AND LOWER(r.user_email)=LOWER(?)))
+       AND UPPER(TRIM(r.status))='APPROVED'
+       AND r.reservation_date BETWEEN ? AND ?
+     ORDER BY r.reservation_date ASC,r.time_slot ASC,r.id ASC`,
+    [Number(userId), String(email || ''), startDate, endDate]
+  );
+  return rows.map(row => personFinderReservationShape({
+    ...row,
+    is_own: actor ? (Number(row.user_id) === Number(actor.id) || (row.user_id == null && normalizeEmail(actor.email) === normalizeEmail(row.user_email))) : false
+  }, teacherName));
+}
+
+function buildPersonFinderTimeline(weeklyRows, reservations, { today, nowMinutes, canViewHistory }) {
+  const startDate = personFinderAddDaysISO(today, -6);
+  const endDate = personFinderAddDaysISO(today, 6);
+  const weekly = expandWeeklyScheduleRows(weeklyRows, startDate, endDate);
+  const all = [...weekly, ...(reservations || [])];
+  const timeline = classifyPersonScheduleWindow(all, { today, nowMinutes });
+  // Weekly timetable history is public scheduling information. Reservation
+  // history follows the existing owner/admin rule, while current/upcoming
+  // approved schedule details remain visible to authenticated users.
+  if (!canViewHistory) timeline.previous = timeline.previous.filter(item => item.scheduleType === 'WEEKLY');
+  return { ...timeline, startDate, endDate };
+}
+
+function personFinderRoleAllowed(actor) {
+  return ['TEACHER', 'ADMIN', 'SUPER_ADMIN'].includes(normalizeRole(actor?.role));
+}
 
 app.get('/api/person-finder/people', async (req, res) => {
   try {
     const actor = await requireAuth(req, res);
     if (!actor) return;
-    if (!['TEACHER', 'ADMIN', 'SUPER_ADMIN'].includes(normalizeRole(actor.role))) return res.status(403).json({ message: 'You are not allowed to use Person Finder.' });
+    if (!personFinderRoleAllowed(actor)) return res.status(403).json({ message: 'You are not allowed to use Person Finder.' });
     const query = String(req.query.q || '').replace(/[\\%_]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 80);
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     if (query.length < 2) return res.json({ people: [] });
-    const people = await dbQuery(
-      `SELECT id, name, email, role FROM users WHERE is_active=1 AND LOWER(name) LIKE LOWER(?) ORDER BY name ASC, id ASC LIMIT 30`,
-      [`%${query}%`]
+
+    const like = `%${query}%`;
+    const accountsByName = await dbQuery(
+      `SELECT id,name,email,role FROM users WHERE is_active=1 AND LOWER(name) LIKE LOWER(?) ORDER BY name ASC,id ASC LIMIT 30`,
+      [like]
     );
-    if (!people.length) return res.json({ people: [] });
-    const ids = people.map(person => Number(person.id));
-    const placeholders = ids.map(() => '?').join(',');
-    const today = manilaTodayISO(), nowMinutes = manilaCurrentMinutes();
-    const emailPlaceholders = people.map(() => '?').join(',');
-    const currentRows = await dbQuery(
-      `SELECT r.id,r.user_id,r.reservation_date,r.time_slot,r.room_name,r.building,r.facility_id,r.user_email,
-              f.name AS facility_name,f.building AS facility_building,f.floor AS facility_floor
-       FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id
-       WHERE (r.user_id IN (${placeholders}) OR (r.user_id IS NULL AND LOWER(r.user_email) IN (${emailPlaceholders})))
-         AND UPPER(TRIM(r.status))='APPROVED' AND r.reservation_date=? ORDER BY r.reservation_date,r.id`,
-      [...ids, ...people.map(person => person.email), today]
-    );
-    const currentByUser = new Map();
-    for (const row of currentRows) {
-      const item = personFinderReservationShape(row);
-      if (item.startMinutes == null || item.endMinutes == null || !(item.startMinutes <= nowMinutes && nowMinutes < item.endMinutes)) continue;
-      const owner = people.find(person => (row.user_id != null && Number(person.id) === Number(row.user_id)) || (row.user_id == null && String(person.email).toLowerCase() === String(row.user_email || '').toLowerCase()));
+    const today = manilaTodayISO();
+    const startDate = personFinderAddDaysISO(today, -6);
+    const endDate = personFinderAddDaysISO(today, 6);
+    const allWeeklyRows = await loadWeeklyDirectoryRows();
+    const queryLower = query.toLocaleLowerCase('en');
+    const matchingWeeklyRows = allWeeklyRows.filter(row => String(row.instructor || '').toLocaleLowerCase('en').includes(queryLower));
+    const linkedIds = [...new Set(matchingWeeklyRows.map(row => Number(row.instructor_user_id || 0)).filter(value => value > 0))];
+    const accountRows = [...accountsByName];
+    if (linkedIds.length) {
+      const linked = await dbQuery(`SELECT id,name,email,role FROM users WHERE is_active=1 AND id IN (${linkedIds.map(() => '?').join(',')})`, linkedIds);
+      const known = new Set(accountRows.map(row => Number(row.id)));
+      for (const row of linked) if (!known.has(Number(row.id))) accountRows.push(row);
+    }
+    const groups = dedupeInstructorRows(matchingWeeklyRows);
+    const accountById = new Map(accountRows.map(row => [Number(row.id), row]));
+    const assignedGroups = new Map();
+    const scheduleOnlyGroups = [];
+    for (const group of groups) {
+      const linkedId = group.instructorUserIds.find(id => accountById.has(Number(id)));
+      const exactNameAccount = !linkedId ? accountRows.find(row => normalizeInstructorName(row.name) === group.normalizedName) : null;
+      const owner = linkedId ? accountById.get(Number(linkedId)) : exactNameAccount;
+      if (owner) {
+        const key = Number(owner.id);
+        if (!assignedGroups.has(key)) assignedGroups.set(key, []);
+        assignedGroups.get(key).push(group);
+      } else {
+        scheduleOnlyGroups.push(group);
+      }
+    }
+
+    // Fetch additional weekly rows for accounts found by account-name search,
+    // so their full schedule is available even when the search matched only
+    // their account name rather than the timetable instructor text.
+    const accountIds = accountRows.map(row => Number(row.id));
+    const linkedWeeklyRows = accountIds.length
+      ? allWeeklyRows.filter(row => row.instructor_user_id != null && accountIds.includes(Number(row.instructor_user_id)))
+      : [];
+    for (const row of linkedWeeklyRows) {
+      const owner = accountById.get(Number(row.instructor_user_id));
       if (!owner) continue;
       const key = Number(owner.id);
-      if (!currentByUser.has(key)) currentByUser.set(key, []);
-      currentByUser.get(key).push(item);
+      if (!assignedGroups.has(key)) assignedGroups.set(key, []);
+      let group = assignedGroups.get(key).find(item => item.normalizedName === normalizeInstructorName(row.instructor));
+      if (!group) {
+        group = { normalizedName: normalizeInstructorName(row.instructor), name: String(row.instructor).trim(), aliases: [String(row.instructor).trim()], rows: [], instructorUserIds: [key] };
+        assignedGroups.get(key).push(group);
+      }
+      group.rows.push(row);
     }
-    res.json({ people: people.map(person => ({
-      id: Number(person.id), name: person.name, role: normalizeRole(person.role),
-      currentScheduledLocations: currentByUser.get(Number(person.id)) || []
-    })) });
+
+    const uniqueAccounts = [...new Map(accountRows.map(row => [Number(row.id), row])).values()];
+    let currentReservationRows = [];
+    if (uniqueAccounts.length) {
+      const emailPlaceholders = uniqueAccounts.map(() => '?').join(',');
+      const idPlaceholders = uniqueAccounts.map(() => '?').join(',');
+      currentReservationRows = await dbQuery(
+        `SELECT r.id,r.user_id,r.user_email,r.user_name,r.reservation_date,r.time_slot,r.room_name,r.building,r.facility_id,r.purpose,
+                f.name AS facility_name,f.building AS facility_building,f.floor AS facility_floor
+         FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id
+         WHERE (r.user_id IN (${idPlaceholders}) OR (r.user_id IS NULL AND LOWER(r.user_email) IN (${emailPlaceholders})))
+           AND UPPER(TRIM(r.status))='APPROVED' AND r.reservation_date=?
+         ORDER BY r.reservation_date,r.time_slot,r.id`,
+        [...uniqueAccounts.map(row => Number(row.id)), ...uniqueAccounts.map(row => row.email), today]
+      );
+    }
+    const nowMinutes = manilaCurrentMinutes();
+    const currentReservationsByUser = new Map();
+    for (const row of currentReservationRows) {
+      const owner = uniqueAccounts.find(person => (row.user_id != null && Number(person.id) === Number(row.user_id)) || (row.user_id == null && normalizeEmail(person.email) === normalizeEmail(row.user_email)));
+      if (!owner) continue;
+      const item = personFinderReservationShape({ ...row, is_own: Number(owner.id) === Number(actor.id) }, owner.name);
+      if (item.startMinutes == null || item.endMinutes == null || !(item.startMinutes <= nowMinutes && nowMinutes < item.endMinutes)) continue;
+      if (!currentReservationsByUser.has(Number(owner.id))) currentReservationsByUser.set(Number(owner.id), []);
+      currentReservationsByUser.get(Number(owner.id)).push(item);
+    }
+
+    const people = [];
+    for (const account of uniqueAccounts) {
+      const groupsForAccount = assignedGroups.get(Number(account.id)) || [];
+      const weeklyRows = [...new Map(groupsForAccount.flatMap(group => group.rows).map(row => [Number(row.id), row])).values()];
+      const displayName = groupsForAccount.map(group => group.name).sort((a, b) => b.length - a.length)[0] || account.name;
+      const currentWeekly = expandWeeklyScheduleRows(weeklyRows, today, today).filter(item => item.startMinutes <= nowMinutes && nowMinutes < item.endMinutes);
+      people.push({
+        id: Number(account.id), name: displayName, role: normalizeRole(account.role),
+        isAccount: true, currentScheduledLocations: [...currentWeekly.map(publicTeacherSchedule), ...(currentReservationsByUser.get(Number(account.id)) || [])]
+      });
+    }
+    for (const group of scheduleOnlyGroups) {
+      const currentWeekly = expandWeeklyScheduleRows(group.rows, today, today).filter(item => item.startMinutes <= nowMinutes && nowMinutes < item.endMinutes);
+      people.push({
+        id: `schedule-${crypto.createHash('sha1').update(group.normalizedName).digest('hex').slice(0, 16)}`,
+        name: group.name, role: 'TEACHER', isAccount: false, scheduleOnly: true,
+        currentScheduledLocations: currentWeekly.map(publicTeacherSchedule)
+      });
+    }
+    people.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+    res.json({ people: people.slice(0, 60) });
   } catch (error) {
     console.error(`Person Finder search failed: ${error.message || error}`);
     res.status(500).json({ message: 'Unable to search personnel right now.' });
+  }
+});
+
+app.get('/api/person-finder/schedule-teacher', async (req, res) => {
+  try {
+    const actor = await requireAuth(req, res);
+    if (!actor) return;
+    if (!personFinderRoleAllowed(actor)) return res.status(403).json({ message: 'You are not allowed to use Person Finder.' });
+    const requestedName = String(req.query.name || '').trim().slice(0, 120);
+    const normalizedName = normalizeInstructorName(requestedName);
+    if (normalizedName.length < 2) return res.status(400).json({ message: 'A valid Teacher name is required.' });
+    const today = manilaTodayISO();
+    const startDate = personFinderAddDaysISO(today, -6);
+    const endDate = personFinderAddDaysISO(today, 6);
+    const directoryRows = await loadWeeklyDirectoryRows();
+    const matching = directoryRows.filter(row => normalizeInstructorName(row.instructor) === normalizedName);
+    if (!matching.length) return res.status(404).json({ message: 'No matching active Teacher timetable was found.' });
+    const nowMinutes = manilaCurrentMinutes();
+    const occurrences = expandWeeklyScheduleRows(matching, startDate, endDate);
+    const legacyReservationRows = await dbQuery(
+      `SELECT r.id,r.user_name,r.reservation_date,r.time_slot,r.room_name,r.building,r.facility_id,r.purpose,
+              f.name AS facility_name,f.building AS facility_building,f.floor AS facility_floor
+       FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id
+       WHERE r.user_id IS NULL AND UPPER(TRIM(COALESCE(r.user_role,'')))='TEACHER'
+         AND UPPER(TRIM(r.status))='APPROVED' AND r.reservation_date BETWEEN ? AND ?`,
+      [startDate, endDate]
+    );
+    const matchingLegacyReservations = legacyReservationRows
+      .filter(row => normalizeInstructorName(row.user_name) === normalizedName)
+      .map(row => personFinderReservationShape(row, matching.map(item => item.instructor).sort((a,b)=>String(b).length-String(a).length)[0] || requestedName));
+    const timeline = classifyPersonScheduleWindow([...occurrences, ...matchingLegacyReservations], { today, nowMinutes });
+    const publicTimeline = publicPersonTimeline(timeline);
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.json({
+      person: { name: matching.map(row => String(row.instructor).trim()).sort((a, b) => b.length - a.length)[0], role: 'TEACHER', isAccount: false },
+      permissions: { canViewHistory: true }, timeZone: ORGROOM_TIME_ZONE,
+      scheduleWindow: { start: startDate, end: endDate },
+      previous: publicTimeline.previous, current: publicTimeline.current, upcoming: publicTimeline.upcoming
+    });
+  } catch (error) {
+    console.error(`Person Finder schedule-only detail failed: ${error.message || error}`);
+    res.status(500).json({ message: 'Unable to load this Teacher timetable.' });
   }
 });
 
@@ -2513,57 +3010,35 @@ app.get('/api/person-finder/people/:id', async (req, res) => {
   try {
     const actor = await requireAuth(req, res);
     if (!actor) return;
-    if (!['TEACHER', 'ADMIN', 'SUPER_ADMIN'].includes(normalizeRole(actor.role))) return res.status(403).json({ message: 'You are not allowed to use Person Finder.' });
+    if (!personFinderRoleAllowed(actor)) return res.status(403).json({ message: 'You are not allowed to use Person Finder.' });
     const personId = Number(req.params.id);
     if (!Number.isSafeInteger(personId) || personId <= 0) return res.status(400).json({ message: 'Invalid personnel record.' });
     const target = (await dbQuery('SELECT id,name,email,role FROM users WHERE id=? AND is_active=1 LIMIT 1', [personId]))[0];
     if (!target) return res.status(404).json({ message: 'Personnel record not found.' });
-    const isOwnRecord = Number(actor.id) === personId;
+
     const canViewHistory = canViewPersonFinderHistory(actor.role, target.id, actor.id);
     const today = manilaTodayISO();
-    const query = String(req.query.date || '').trim();
-    const clock = String(req.query.time || '').trim();
-    const building = String(req.query.building || '').trim().slice(0, 100);
-    const roomFilter = String(req.query.room || '').trim().slice(0, 100);
-    if (query && !personFinderValidDate(query)) return res.status(400).json({ message: 'Select a valid date.' });
-    if ((query && (!clock || !personFinderValidClock(clock))) || (!query && clock)) return res.status(400).json({ message: 'Select a valid date and time together.' });
-    if (query && !canViewHistory) {
-      const requestedMinutes = clock ? Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5)) : null;
-      if (query < today || (query === today && requestedMinutes != null && requestedMinutes < manilaCurrentMinutes())) {
-        return res.status(403).json({ message: 'Earlier scheduled-location history is available only to the account owner and authorized administrators.' });
-      }
-    }
-
-
-    // Legacy reservations may not have user_id; match by email privately on the server.
-    const rows = await dbQuery(
-      `SELECT r.id,r.reservation_date,r.time_slot,r.status,r.room_name,r.building,r.facility_id,
-              f.name AS facility_name,f.building AS facility_building,f.floor AS facility_floor
-       FROM reservations r LEFT JOIN facilities f ON f.id=r.facility_id
-       WHERE (r.user_id=? OR (r.user_id IS NULL AND LOWER(r.user_email)=LOWER(?)))
-         AND UPPER(TRIM(r.status))='APPROVED'
-       ORDER BY r.reservation_date DESC,r.id DESC LIMIT 500`,
-      [personId, target.email]
+    const startDate = personFinderAddDaysISO(today, -6);
+    const endDate = personFinderAddDaysISO(today, 6);
+    const weeklyRowsAll = await loadWeeklyCalendarRows(startDate, endDate);
+    const weeklyRows = weeklyRowsAll.filter(row =>
+      (row.instructor_user_id != null && Number(row.instructor_user_id) === Number(target.id)) ||
+      normalizeInstructorName(row.instructor) === normalizeInstructorName(target.name)
     );
-    const nowMinutes = manilaCurrentMinutes();
-    const reservations = rows.map(personFinderReservationShape).map(item => ({ ...item, status: 'APPROVED' }));
-    const timeline = classifyApprovedPersonReservations(reservations, { today, nowMinutes, canViewHistory, building, room: roomFilter });
-    const earlier = timeline.earlier.sort((a,b) => b.date.localeCompare(a.date) || b.startMinutes-a.startMinutes);
-    const current = timeline.current.sort((a,b) => a.startMinutes-b.startMinutes);
-    const later = timeline.later.sort((a,b) => a.date.localeCompare(b.date) || a.startMinutes-b.startMinutes);
-    let selected = null;
-    if (query) {
-      const selectedMinutes = clock ? Number(clock.slice(0, 2)) * 60 + Number(clock.slice(3, 5)) : null;
-      const matches = selectedMinutes == null
-        ? reservations.filter(item => item.date === query && (!building || item.building.trim().toLowerCase() === building.trim().toLowerCase()) && (!roomFilter || item.roomName.trim().toLowerCase() === roomFilter.trim().toLowerCase()))
-        : findApprovedPersonReservationsAt(reservations, query, selectedMinutes, { building, room: roomFilter });
-      selected = { date: query, time: clock || null, matches, conflict: matches.length > 1 };
-    }
+    const reservationRows = await loadPersonFinderReservations({
+      startDate, endDate, userId: target.id, email: target.email, teacherName: target.name, actor
+    });
+    const timeline = buildPersonFinderTimeline(weeklyRows, reservationRows, {
+      today, nowMinutes: manilaCurrentMinutes(), canViewHistory
+    });
+    const publicTimeline = publicPersonTimeline(timeline);
+
     res.set('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
     res.json({
-      person: { id: Number(target.id), name: target.name, role: normalizeRole(target.role) },
+      person: { name: weeklyRows.map(row => String(row.instructor).trim()).sort((a, b) => b.length - a.length)[0] || target.name, role: normalizeRole(target.role), isAccount: true },
       permissions: { canViewHistory }, timeZone: ORGROOM_TIME_ZONE,
-      earlier: earlier.slice(0, 100), current, later: later.slice(0, 100), selected
+      scheduleWindow: { start: timeline.startDate, end: timeline.endDate },
+      previous: publicTimeline.previous, current: publicTimeline.current, upcoming: publicTimeline.upcoming
     });
   } catch (error) {
     console.error(`Person Finder detail failed: ${error.message || error}`);
@@ -3209,32 +3684,122 @@ async function processReservationReminders(){
 }
 
 
+async function loadUsageCheck(reservationId, query = dbQuery) {
+  const rows = await query(`SELECT u.*,cu.name AS checked_by_name,cu.email AS checked_by_email,
+      su.name AS started_by_name,su.email AS started_by_email,
+      eu.name AS ended_by_name,eu.email AS ended_by_email
+    FROM room_usage_checks u
+    LEFT JOIN users cu ON cu.id=u.checked_by_user_id
+    LEFT JOIN users su ON su.id=u.started_by_user_id
+    LEFT JOIN users eu ON eu.id=u.ended_by_user_id
+    WHERE u.reservation_id=?`, [reservationId]);
+  return rows[0] || null;
+}
+
+async function startRoomUsage({ reservationId, actor, method, ownerOnly }) {
+  return dbTransaction(async connection => {
+    const query = queryForConnection(connection);
+    const reservation = (await query(`SELECT * FROM reservations WHERE id=? FOR UPDATE`, [reservationId]))[0];
+    if (!reservation) { const e=new Error('Reservation not found.'); e.status=404; throw e; }
+    if (String(reservation.status).toUpperCase() !== 'APPROVED') { const e=new Error('Only approved reservations can be started.'); e.status=409; throw e; }
+    if (ownerOnly && !userOwnsReservation(actor, reservation)) { const e=new Error('You can only start usage for your own reservation.'); e.status=403; throw e; }
+    const [scheduledStart, scheduledEnd] = reservationTimeRange(reservation.reservation_date, reservation.time_slot);
+    const now = Date.now();
+    if (!isWithinApprovedUsageWindow(scheduledStart, scheduledEnd, now)) {
+      const e=new Error('Room usage can only be started during the approved reservation period.'); e.status=409; throw e;
+    }
+    const existing = (await query('SELECT * FROM room_usage_checks WHERE reservation_id=? FOR UPDATE', [reservationId]))[0];
+    if (existing?.actual_started_at || ['IN_USE','COMPLETED','NOT_USED'].includes(String(existing?.usage_status||'').toUpperCase())) {
+      const e=new Error('This reservation already has a usage record and cannot be started again.'); e.status=409; throw e;
+    }
+    // Do not reinterpret historical CHECKED_IN/checked_at records as an actual start.
+    if (existing?.usage_status === 'CHECKED_IN' && existing?.checked_at) {
+      const e=new Error('This reservation has a legacy Admin check-in record. Ask an Admin to review it; no actual start time will be inferred.'); e.status=409; throw e;
+    }
+    if (existing) {
+      await query(`UPDATE room_usage_checks SET usage_status='IN_USE',checked_by_user_id=?,checked_at=UTC_TIMESTAMP(3),actual_started_at=UTC_TIMESTAMP(3),started_by_user_id=?,start_method=?,actual_ended_at=NULL,ended_by_user_id=NULL WHERE reservation_id=?`, [actor.id, actor.id, method, reservationId]);
+    } else {
+      await query(`INSERT INTO room_usage_checks (reservation_id,checked_by_user_id,usage_status,checked_at,actual_started_at,started_by_user_id,start_method) VALUES (?,?, 'IN_USE',UTC_TIMESTAMP(3),UTC_TIMESTAMP(3),?,?)`, [reservationId, actor.id, actor.id, method]);
+    }
+    const row = await loadUsageCheck(reservationId, query);
+    await writeAuditEvent({ actor, action: method === 'ADMIN' ? 'ROOM_USAGE_ADMIN_STARTED' : 'ROOM_USAGE_USER_STARTED', entityType:'RESERVATION', entityId:reservationId, newValues:{usageStatus:'IN_USE',actualStartedAt:row.actual_started_at,startMethod:method} }, query);
+    return mapUsageCheck(row);
+  });
+}
+
 app.get('/api/room-usage',async(req,res)=>{
   if(!await requireAdminAuth(req,res)) return;
   try{
     const date=String(req.query.date||'').slice(0,10);
     if(!/^\d{4}-\d{2}-\d{2}$/.test(date)) return res.status(400).json({message:'A valid date is required.'});
-    const rows=await dbQuery(`SELECT r.id AS reservation_id,r.user_name,r.user_email,r.user_role,r.organization_name,r.room_name,r.building,r.facility_id,r.reservation_date,r.time_slot,r.attendees,r.purpose,r.event_type,r.status AS reservation_status,r.submitted_at,u.id AS usage_id,u.usage_status,u.checked_at,u.note AS usage_note,u.created_at AS usage_created_at,u.updated_at AS usage_updated_at,cu.name AS checked_by_name,cu.email AS checked_by_email FROM reservations r LEFT JOIN room_usage_checks u ON u.reservation_id=r.id LEFT JOIN users cu ON cu.id=u.checked_by_user_id WHERE r.reservation_date=? AND r.status='APPROVED' ORDER BY r.building,r.room_name,r.time_slot,r.id`,[date]);
-    res.json(rows.map(row=>({reservation:{id:`OR-${String(row.reservation_id).padStart(3,'0')}`,dbId:Number(row.reservation_id),userName:row.user_name,userEmail:row.user_email,userRole:row.user_role,orgName:row.organization_name,roomName:row.room_name,building:row.building,facilityId:row.facility_id,date:String(row.reservation_date).slice(0,10),timeSlot:row.time_slot,attendees:Number(row.attendees),purpose:row.purpose,eventType:row.event_type,status:row.reservation_status,submittedAt:toUtcIso(row.submitted_at) || ''},usage:row.usage_id?mapUsageCheck(row):{id:null,reservationId:Number(row.reservation_id),status:'NOT_CHECKED',checkedAt:null,checkedBy:'',checkedByEmail:'',note:'',createdAt:null,updatedAt:null}})));
+    const rows=await dbQuery(`SELECT r.id AS reservation_id,r.user_name,r.user_email,r.user_role,r.organization_name,r.room_name,r.building,r.facility_id,r.reservation_date,r.time_slot,r.attendees,r.purpose,r.event_type,r.status AS reservation_status,r.submitted_at,u.id AS usage_id,u.usage_status,u.checked_at,u.actual_started_at,u.actual_ended_at,u.started_by_user_id,u.ended_by_user_id,u.start_method,u.note AS usage_note,u.created_at AS usage_created_at,u.updated_at AS usage_updated_at,cu.name AS checked_by_name,cu.email AS checked_by_email,su.name AS started_by_name,su.email AS started_by_email,eu.name AS ended_by_name,eu.email AS ended_by_email FROM reservations r LEFT JOIN room_usage_checks u ON u.reservation_id=r.id LEFT JOIN users cu ON cu.id=u.checked_by_user_id LEFT JOIN users su ON su.id=u.started_by_user_id LEFT JOIN users eu ON eu.id=u.ended_by_user_id WHERE r.reservation_date=? AND r.status='APPROVED' ORDER BY r.building,r.room_name,r.time_slot,r.id`,[date]);
+    res.json(rows.map(row=>({reservation:{id:`OR-${String(row.reservation_id).padStart(3,'0')}`,dbId:Number(row.reservation_id),userName:row.user_name,userEmail:row.user_email,userRole:row.user_role,orgName:row.organization_name,roomName:row.room_name,building:row.building,facilityId:row.facility_id,date:String(row.reservation_date).slice(0,10),timeSlot:row.time_slot,attendees:Number(row.attendees),purpose:row.purpose,eventType:row.event_type,status:row.reservation_status,submittedAt:toUtcIso(row.submitted_at)||''},usage:row.usage_id?mapUsageCheck(row):{id:null,reservationId:Number(row.reservation_id),status:'NOT_CHECKED',checkedAt:null,actualStartedAt:null,actualEndedAt:null,startedBy:'',endedBy:'',startMethod:'',checkedBy:'',checkedByEmail:'',note:'',createdAt:null,updatedAt:null}})));
   }catch(e){res.status(500).json({message:'Unable to load room usage checks.'});}
 });
 
-app.put('/api/room-usage/:reservationId',async(req,res)=>{
-  const admin=await requireAdminAuth(req,res); if(!admin) return;
+app.post('/api/reservations/:id/usage/start',async(req,res)=>{
+  const user=await requireAuth(req,res); if(!user)return;
+  try{
+    const reservationId=Number(String(req.params.id).replace(/^OR-/i,''));
+    if(!Number.isInteger(reservationId)||reservationId<=0)return res.status(400).json({message:'Invalid reservation reference.'});
+    const usage=await startRoomUsage({reservationId,actor:user,method:'USER',ownerOnly:true});
+    res.status(201).json(usage);
+  }catch(e){res.status(e.status||500).json({message:e.message||'Unable to start room usage.'});}
+});
+
+app.post('/api/reservations/:id/usage/finish',async(req,res)=>{
+  const user=await requireAuth(req,res); if(!user)return;
+  try{
+    const reservationId=Number(String(req.params.id).replace(/^OR-/i,''));
+    if(!Number.isInteger(reservationId)||reservationId<=0)return res.status(400).json({message:'Invalid reservation reference.'});
+    const usage=await dbTransaction(async connection=>{
+      const query=queryForConnection(connection);
+      const reservation=(await query('SELECT * FROM reservations WHERE id=? FOR UPDATE',[reservationId]))[0];
+      if(!reservation){const e=new Error('Reservation not found.');e.status=404;throw e;}
+      if(!userOwnsReservation(user,reservation)){const e=new Error('You can only finish usage for your own reservation.');e.status=403;throw e;}
+      const current=(await query('SELECT * FROM room_usage_checks WHERE reservation_id=? FOR UPDATE',[reservationId]))[0];
+      if(!current?.actual_started_at||current.usage_status!=='IN_USE'){const e=new Error('There is no active usage session to finish.');e.status=409;throw e;}
+      await query(`UPDATE room_usage_checks SET usage_status='COMPLETED',actual_ended_at=UTC_TIMESTAMP(3),ended_by_user_id=? WHERE reservation_id=? AND usage_status='IN_USE' AND actual_ended_at IS NULL`,[user.id,reservationId]);
+      const row=await loadUsageCheck(reservationId,query);
+      await writeAuditEvent({actor:user,action:'ROOM_USAGE_USER_FINISHED',entityType:'RESERVATION',entityId:reservationId,previousValues:{usageStatus:'IN_USE'},newValues:{usageStatus:'COMPLETED',actualStartedAt:row.actual_started_at,actualEndedAt:row.actual_ended_at}},query);
+      return mapUsageCheck(row);
+    });
+    res.json(usage);
+  }catch(e){res.status(e.status||500).json({message:e.message||'Unable to finish room usage.'});}
+});
+
+app.post('/api/room-usage/:reservationId/admin-start',async(req,res)=>{
+  const admin=await requireAdminAuth(req,res); if(!admin)return;
   try{
     const reservationId=Number(req.params.reservationId);
-    const reservation=(await dbQuery(`SELECT id FROM reservations WHERE id=? AND status='APPROVED'`,[reservationId]))[0];
-    if(!reservation)return res.status(404).json({message:'Approved reservation not found.'});
-    const status=['NOT_CHECKED','CHECKED_IN','NOT_USED'].includes(String(req.body.status||''))?String(req.body.status):null;
-    if(!status)return res.status(400).json({message:'Invalid usage status.'});
+    if(!Number.isInteger(reservationId)||reservationId<=0)return res.status(400).json({message:'Invalid reservation reference.'});
+    const usage=await startRoomUsage({reservationId,actor:admin,method:'ADMIN',ownerOnly:false});
+    res.status(201).json(usage);
+  }catch(e){res.status(e.status||500).json({message:e.message||'Unable to record Admin-assisted room usage.'});}
+});
+
+app.put('/api/room-usage/:reservationId',async(req,res)=>{
+  const admin=await requireAdminAuth(req,res); if(!admin)return;
+  try{
+    const reservationId=Number(req.params.reservationId);
+    if(!Number.isInteger(reservationId)||reservationId<=0)return res.status(400).json({message:'Invalid reservation reference.'});
+    const status=String(req.body.status||'').toUpperCase();
+    if(status!=='NOT_USED')return res.status(400).json({message:'Only NOT USED can be recorded here. Use the Admin-assisted start action to record actual usage.'});
     const note=String(req.body.note||'').trim().slice(0,1000);
-    const checkerId=Number(admin.id)||null;
-    const checkedAt=status==='NOT_CHECKED'?null:new Date();
-    await dbQuery(`INSERT INTO room_usage_checks (reservation_id,checked_by_user_id,usage_status,checked_at,note) VALUES (?,?,?,?,?) ON DUPLICATE KEY UPDATE checked_by_user_id=VALUES(checked_by_user_id),usage_status=VALUES(usage_status),checked_at=VALUES(checked_at),note=VALUES(note)`,[reservationId,checkerId,status,checkedAt,note]);
-    const row=(await dbQuery(`SELECT u.*,cu.name AS checked_by_name,cu.email AS checked_by_email FROM room_usage_checks u LEFT JOIN users cu ON cu.id=u.checked_by_user_id WHERE u.reservation_id=?`,[reservationId]))[0];
-    await writeAuditEvent({actor:admin,action:'ROOM_USAGE_CHECK_UPDATED',entityType:'RESERVATION',entityId:reservationId,newValues:{usageStatus:status,note}});
-    res.json(mapUsageCheck(row));
-  }catch(e){res.status(500).json({message:'Unable to save room usage check.'});}
+    const result=await dbTransaction(async connection=>{
+      const query=queryForConnection(connection);
+      const reservation=(await query(`SELECT * FROM reservations WHERE id=? AND status='APPROVED' FOR UPDATE`,[reservationId]))[0];
+      if(!reservation){const e=new Error('Approved reservation not found.');e.status=404;throw e;}
+      const current=(await query('SELECT * FROM room_usage_checks WHERE reservation_id=? FOR UPDATE',[reservationId]))[0];
+      if(current?.actual_started_at||['IN_USE','COMPLETED','CHECKED_IN'].includes(String(current?.usage_status||''))){const e=new Error('This reservation already has a usage record and cannot be marked Not Used. Legacy check-in records are preserved.');e.status=409;throw e;}
+      if(current) await query(`UPDATE room_usage_checks SET usage_status='NOT_USED',checked_by_user_id=?,checked_at=UTC_TIMESTAMP(3),note=? WHERE reservation_id=?`,[admin.id,note,reservationId]);
+      else await query(`INSERT INTO room_usage_checks (reservation_id,checked_by_user_id,usage_status,checked_at,note) VALUES (?,?, 'NOT_USED',UTC_TIMESTAMP(3),?)`,[reservationId,admin.id,note]);
+      const row=await loadUsageCheck(reservationId,query);
+      await writeAuditEvent({actor:admin,action:'ROOM_USAGE_MARKED_NOT_USED',entityType:'RESERVATION',entityId:reservationId,newValues:{usageStatus:'NOT_USED',note}},query);
+      return mapUsageCheck(row);
+    });
+    res.json(result);
+  }catch(e){res.status(e.status||500).json({message:e.message||'Unable to save room usage check.'});}
 });
 
 app.post('/api/reservations/:id/decision', async (req, res) => {

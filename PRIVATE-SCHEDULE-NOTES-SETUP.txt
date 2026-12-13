@@ -1,0 +1,32 @@
+RÉROOM — PRIVATE NOTES FOR RESERVATIONS AND RECURRING CLASS TIMETABLES
+
+WHAT IS INCLUDED
+- Private notes for a Teacher's own PENDING/APPROVED reservations.
+- Private notes for each occurrence date of a Teacher's own recurring weekly class timetable.
+- Notes can be created, edited, and deleted by the owning account only.
+- All Teachers' Schedules remains a separate public schedule view; private note text is not returned in that feed.
+- The date popup now explains that the user must select one of their own schedule entries to open its details and note editor.
+
+IMPORTANT: RECURRING CLASS OWNERSHIP LINK
+A weekly timetable row is treated as the user's own only when weekly_room_schedules.instructor_user_id matches the authenticated users.id. This is intentional: matching names at runtime would let a different account with a similar name read or modify private notes.
+
+DATABASE STEPS (PRODUCTION NOT EXECUTED)
+1. Back up the database first.
+2. Ensure the existing migration that creates weekly_room_schedules.instructor_user_id has been applied (the project includes database/migrations/2026-12-13_complete_schedule_calendar_person_finder.sql).
+3. Apply the existing note-table migrations:
+   - database/migrations/2026-12-13_reservation_personal_notes.sql
+   - database/migrations/2026-12-13_weekly_schedule_personal_notes.sql
+4. Apply database/migrations/2026-12-13_link_weekly_schedule_owners.sql.
+   This last migration only links currently-unlinked active timetable rows when instructor exactly matches one unique users.name (case-insensitive and trimmed). It does not overwrite an existing instructor_user_id. It outputs remaining unmatched rows for manual review.
+5. For any unmatched instructor aliases, have an authorized database administrator verify the teacher account and set instructor_user_id to that exact users.id. Do not guess based on partial names.
+
+HOW TO USE
+1. Open the campus calendar and click a date.
+2. In MY SCHEDULE, click your own reservation or recurring class entry.
+3. Open PRIVATE PERSONAL NOTE, type a note, and choose Save note.
+4. Edit the text and save again, or choose Delete note to remove it.
+
+NOTES
+- Reservation notes are attached to the reservation.
+- Recurring class notes are separate per occurrence date, so a note on one Monday does not automatically appear on the next Monday.
+- This package has not been deployed and no production database migration has been run.

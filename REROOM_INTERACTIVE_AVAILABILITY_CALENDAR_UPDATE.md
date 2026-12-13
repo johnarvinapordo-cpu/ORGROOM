@@ -44,3 +44,23 @@ The inspected project does not contain a separate one-time facility-closure / da
 6. Sign in with an existing account and open the Room Calendar page. The calendar endpoint uses the existing authentication token and existing database tables.
 
 No SQL migration is included or required for this calendar revision.
+
+## Campus schedule calendar and private reservation notes (2026-12-13)
+
+- Extended the existing Room Calendar with Month, Week, and Day views; the original facility availability calendar, preferred-time filters, room recommendations, and reservation prefill remain in place.
+- Clicking a Month date opens a selected-day Teacher schedule panel with previous/next-day navigation and Teacher/building/room filters. Week and Day views use the same authenticated schedule feed.
+- Added authenticated `GET /api/calendar/schedules` and `GET /api/calendar/schedule-dates`. These return only active PENDING / APPROVED Teacher reservation scheduling fields (plus the signed-in user's own reservations), never account email, password, tokens, or private notes. Rejected and cancelled records are excluded.
+- Schedule approval status is separate from the server-calculated Asia/Manila time status (UPCOMING / ONGOING / COMPLETED). An active time window is not proof of physical attendance.
+- The daily panel and Week/Day view refresh the selected range every 15 seconds, on tab focus, and when the existing authenticated event stream publishes reservation changes. The panel-specific polling/listener is removed when the panel closes or the view changes. Existing facility availability refresh also runs every 15 seconds.
+- Added owner-only private notes on the user's own reservation events. The backend verifies reservation ownership for read, save, and delete operations. Note content is never included in public schedule responses or live-event payloads.
+- Added the additive `reservation_personal_notes` table, unique per reservation and owner, with foreign keys to the existing reservations and users tables. No existing records are changed. The table is created idempotently by database initialization; a manual SQL migration is included at `database/migrations/2026-12-13_reservation_personal_notes.sql`.
+- Added strict time-overlap helpers for visual room and personal schedule conflict indicators; adjacent reservations are not marked as overlapping. These indicators do not alter reservations or replace backend booking validation.
+
+### Validation for this revision
+
+- `node --check server/auth-server.js` — passed.
+- `node --check server/db.js` — passed.
+- Babel JSX/module parser for `src/App.jsx`, `server/auth-server.js`, and `server/db.js` — passed.
+- `npm test` — 54 passed, 0 failed, including new tests for Manila time-status classification and strict overlap boundaries.
+- Vite production build — not completed: the supplied `node_modules` contains Windows binaries but lacks `@rollup/rollup-linux-x64-gnu` in this Linux validation environment. Run `npm ci` and `npm run build` in the local Windows environment before deployment.
+- Live Aiven database/API integration, browser role-by-role testing, and mobile visual testing — not performed in this environment.

@@ -154,3 +154,9 @@ The latest calendar enhancement and its verification notes are documented in [`R
 ## Critical improvements and automated tests
 
 See [ORGROOM_CRITICAL_IMPROVEMENTS_REPORT.md](./ORGROOM_CRITICAL_IMPROVEMENTS_REPORT.md) for the current implementation scope, known limitations, and verification status. Run `npm test` to execute the isolated backend rule tests. Run `npm run build` after `npm ci` before any deployment.
+
+## December 13, 2026 — Campus Schedule and Person Finder Integration
+
+The project now merges recurring Teacher timetable occurrences from `weekly_room_schedules` into the authenticated campus calendar and Person Finder. It includes schedule-only Teacher search, private reservation notes, and the explicit actual-room-usage session controls preserved from the interactive calendar revision.
+
+For the additive database changes, see `database/migrations/2026-12-13_complete_schedule_calendar_person_finder.sql`. Back up the existing database before applying it in phpMyAdmin. Do not run the older one-shot `2026-12-12_actual_room_usage_sessions.sql` separately after the comprehensive migration. Review `REROOM_IMPLEMENTATION_REPORT.md` for implementation details, test results, database limitations, and verification steps. No production deployment or live migration was performed as part of this package update.

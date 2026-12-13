@@ -55,6 +55,15 @@ async function addColumnIfMissing(table, column, definition) {
   }
 }
 
+async function addForeignKeyIfMissing(table, constraint, definition) {
+  const [rows] = await pool.query(
+    `SELECT COUNT(*) AS count FROM information_schema.TABLE_CONSTRAINTS
+     WHERE CONSTRAINT_SCHEMA=DATABASE() AND TABLE_NAME=? AND CONSTRAINT_NAME=?`,
+    [table, constraint]
+  );
+  if (!Number(rows[0]?.count)) await pool.query(`ALTER TABLE \`${table}\` ADD CONSTRAINT \`${constraint}\` ${definition}`);
+}
+
 export async function ensureDatabase() {
   await pool.query(`
     CREATE TABLE IF NOT EXISTS orgroom_security_setup (
@@ -227,6 +236,42 @@ export async function ensureDatabase() {
         ON DELETE SET NULL
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
+
+  // Private, per-owner notes attached to existing reservations. Additive only.
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS reservation_personal_notes (
+      id BIGINT PRIMARY KEY AUTO_INCREMENT,
+      reservation_id INT NOT NULL,
+      owner_user_id INT NOT NULL,
+      note_text TEXT NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+      UNIQUE KEY uq_reservation_personal_note_owner (reservation_id, owner_user_id),
+      INDEX idx_personal_notes_owner_updated (owner_user_id, updated_at),
+      CONSTRAINT fk_personal_note_reservation FOREIGN KEY (reservation_id)
+        REFERENCES reservations(id) ON DELETE CASCADE,
+      CONSTRAINT fk_personal_note_owner FOREIGN KEY (owner_user_id)
+        REFERENCES users(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  // Actual room-use timestamps are separate from the approved reservation schedule.
+  // Additive, repeatable migration: legacy checked_at values are deliberately untouched.
+  await addColumnIfMissing('room_usage_checks', 'actual_started_at', 'DATETIME(3) NULL');
+  await addColumnIfMissing('room_usage_checks', 'actual_ended_at', 'DATETIME(3) NULL');
+  await addColumnIfMissing('room_usage_checks', 'started_by_user_id', 'INT NULL');
+  await addColumnIfMissing('room_usage_checks', 'ended_by_user_id', 'INT NULL');
+  await addColumnIfMissing('room_usage_checks', 'start_method', "VARCHAR(20) NULL");
+  await addForeignKeyIfMissing('room_usage_checks', 'fk_usage_started_by', 'FOREIGN KEY (started_by_user_id) REFERENCES users(id) ON DELETE SET NULL');
+  await addForeignKeyIfMissing('room_usage_checks', 'fk_usage_ended_by', 'FOREIGN KEY (ended_by_user_id) REFERENCES users(id) ON DELETE SET NULL');
+
+  await pool.query(
+    `INSERT IGNORE INTO orgroom_system_settings (setting_key, setting_value) VALUES
+      ('max_accounts', ?),
+      ('reservation_start_minutes', ?),
+      ('reservation_end_minutes', ?)`,
+    [String(MAX_ACCOUNT_CAPACITY), String(RESERVATION_WINDOW_START_MINUTES), String(RESERVATION_WINDOW_END_MINUTES)]
+  );
 
   await pool.query(`
     CREATE TABLE IF NOT EXISTS reservation_reminders (

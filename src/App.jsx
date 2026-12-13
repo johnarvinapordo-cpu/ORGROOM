@@ -20,15 +20,13 @@ import {
   RESERVATION_WINDOW_SYNC_ERROR,
   isWithinReservationWindow
 } from '../shared/reservation-window.js';
+import { elapsedUsageSeconds, isWithinApprovedUsageWindow } from '../shared/room-usage.js';
+import { campusIntervalsOverlap } from '../shared/campus-calendar.js';
+import { calculateCalendarPopupPosition } from './utils/calendar-popup.js';
 import './styles.css';
 import './calm-campus.css';
 
 const API = import.meta.env.VITE_API_URL || '';
-const SESSION_IDLE_TIMEOUT_MS = Math.max(60000, Number.parseInt(import.meta.env.VITE_SESSION_IDLE_TIMEOUT_MS || '', 10) || 15 * 60 * 1000);
-const SESSION_WARNING_MS = Math.max(0, SESSION_IDLE_TIMEOUT_MS - 2 * 60 * 1000);
-const SESSION_ACTIVITY_KEY = 'reroom-session-last-activity';
-const SESSION_EXPIRES_KEY = 'reroom-session-expires-at';
-const SESSION_EXPIRED_KEY = 'reroom-session-expired-message';
 const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
 const emptyForm = {
   orgName:'',
@@ -54,7 +52,7 @@ async function api(path, options={}) {
   });
   const body = await res.json().catch(()=>({}));
   if(!res.ok) {
-    if(res.status===401 && path!=='/api/auth/me'){ try{localStorage.removeItem('orgroom-session');}catch{} try{window.dispatchEvent(new Event('reroom-auth-unauthorized'));}catch{} }
+    if(res.status===401 && path!=='/api/auth/me'){ try{localStorage.removeItem('orgroom-session');}catch{} }
     const error = new Error(body.message || body.detail || 'Request failed.');
     error.status = res.status;
     error.data = body;
@@ -276,7 +274,7 @@ function prettyDate(v){
    AUTHENTICATION
    ============================================================ */
 
-function Auth({onLogin,notice=''}){
+function Auth({onLogin}){
   const [mode,setMode]=useState('login');
   const [step,setStep]=useState('form');
   const [email,setEmail]=useState('');
@@ -286,8 +284,7 @@ function Auth({onLogin,notice=''}){
   const [show,setShow]=useState(false);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
-  const [info,setInfo]=useState(notice||'');
-  useEffect(()=>{if(notice)setInfo(notice);},[notice]);
+  const [info,setInfo]=useState('');
   const [resendBusy,setResendBusy]=useState(false);
   const submitLock=React.useRef(false);
 
@@ -310,12 +307,12 @@ function Auth({onLogin,notice=''}){
       if(mode==='login'){
         if(step==='form'){
           const r=await api('/api/auth/login/request-code',{method:'POST',body:JSON.stringify({email,password})});
-          if(r.verified&&r.user){try{localStorage.setItem('orgroom-session',r.token||'');}catch{}onLogin(r.user,r.expiresInSeconds);return;}
+          if(r.verified&&r.user){try{localStorage.setItem('orgroom-session',r.token||'');}catch{}onLogin(r.user);return;}
           setStep('code');setInfo(r.message);
         }else{
           const r=await api('/api/auth/login/verify',{method:'POST',body:JSON.stringify({email,code})});
           try{localStorage.setItem('orgroom-session',r.token||'');}catch{}
-          onLogin(r.user,r.expiresInSeconds);
+          onLogin(r.user);
         }
       }else if(step==='form'){
         const r=await api('/api/auth/forgot-password/request-code',{method:'POST',body:JSON.stringify({email})});
@@ -983,19 +980,7 @@ function PersonFinder({user,initialSearch=''}){
   const [loading,setLoading]=useState(false);
   const [detailLoading,setDetailLoading]=useState(false);
   const [error,setError]=useState('');
-  const [date,setDate]=useState('');
-  const [time,setTime]=useState('');
-  const [building,setBuilding]=useState('');
-  const [roomFilter,setRoomFilter]=useState('');
-  const [lookup,setLookup]=useState(null);
-  const [filterOptions,setFilterOptions]=useState({buildings:[],rooms:[]});
-  const canViewHistory=['admin','super_admin'].includes(String(user?.role||'').toLowerCase());
-
-  useEffect(()=>{
-    let active=true;
-    api('/api/person-finder/filters').then(data=>{if(active)setFilterOptions({buildings:data.buildings||[],rooms:data.rooms||[]});}).catch(err=>{if(active)setError(err.message||'Unable to load room filters.');});
-    return()=>{active=false;};
-  },[]);
+  const detailRequestRef=useRef(0);
 
   useEffect(()=>{
     const trimmed=query.trim();
@@ -1010,62 +995,110 @@ function PersonFinder({user,initialSearch=''}){
     return()=>{clearTimeout(timer);controller.abort();};
   },[query]);
 
-  const loadPerson=async(person, filters={})=>{
+  const loadPerson=async(person,{silent=false}={})=>{
     if(!person)return;
-    setSelected(person);setDetail(null);setLookup(null);setError('');setDetailLoading(true);
-    const params=new URLSearchParams();
-    if(filters.date)params.set('date',filters.date);
-    if(filters.time)params.set('time',filters.time);
-    if(filters.building)params.set('building',filters.building);
-    if(filters.room)params.set('room',filters.room);
-    try{const result=await api(`/api/person-finder/people/${person.id}${params.toString()?`?${params}`:''}`);setDetail(result);if(filters.date)setLookup(result.selected);}
-    catch(err){setError(err.message||'Unable to load scheduled locations.');}
-    finally{setDetailLoading(false);}
+    const requestId=++detailRequestRef.current;
+    setSelected(person);
+    if(!silent){setDetail(null);setDetailLoading(true);}
+    setError('');
+    try{
+      const endpoint=person.scheduleOnly
+        ? `/api/person-finder/schedule-teacher?name=${encodeURIComponent(person.name)}`
+        : `/api/person-finder/people/${encodeURIComponent(person.id)}`;
+      const result=await api(endpoint);
+      if(requestId!==detailRequestRef.current)return;
+      setDetail(result);
+    }catch(err){
+      if(requestId===detailRequestRef.current)setError(err.message||'Unable to load this person’s scheduled locations.');
+    }finally{
+      if(requestId===detailRequestRef.current)setDetailLoading(false);
+    }
   };
 
   useEffect(()=>{
     if(!selected)return;
-    const refresh=()=>loadPerson(selected,{date,time,building,room:roomFilter});
-    // Existing SSE endpoint requires an Authorization header that browser
-    // EventSource cannot attach. Use lightweight authenticated polling instead.
+    const refresh=()=>loadPerson(selected,{silent:true});
     const timer=setInterval(refresh,20000);
-    return()=>clearInterval(timer);
-  },[selected?.id,date,time,building,roomFilter]);
+    const onSystemChange=()=>refresh();
+    window.addEventListener('reroom-system-change',onSystemChange);
+    return()=>{clearInterval(timer);window.removeEventListener('reroom-system-change',onSystemChange);};
+  },[selected?.id,selected?.name,selected?.scheduleOnly]);
 
-  const runLookup=()=>{
-    if(!date){setError('Choose a date first.');return;}
-    if(!time){setError('Choose a time first.');return;}
-    loadPerson(selected,{date,time,building,room:roomFilter});
+  const clearSelection=()=>{detailRequestRef.current++;setSelected(null);setDetail(null);setDetailLoading(false);setError('');};
+  const ReservationCard=({item})=>{
+    const status=String(item.approvalStatus||'SCHEDULED').toUpperCase();
+    const statusLabel=status==='APPROVED'?'APPROVED':status==='PENDING'?'PENDING':'RECURRING CLASS';
+    return <article className={`pf-reservation-card ${item.scheduleType==='WEEKLY'?'weekly-schedule':''}`}>
+      <div className="pf-reservation-date"><CalendarDays size={16}/><b>{formatManilaDate(`${item.date}T12:00:00+08:00`)}</b><span className={`campus-approval ${status.toLowerCase()}`}>{statusLabel}</span></div>
+      <div className="pf-reservation-place"><MapPin size={17}/><div><b>{item.roomName||'Room not specified'}</b><span>{item.building||'Building not specified'}{item.floor?` · ${item.floor}`:''}</span></div></div>
+      <div className="pf-reservation-time"><Clock3 size={15}/>{item.startTime||'Time not specified'} – {item.endTime||'Time not specified'}</div>
+      {(item.activityName||item.purpose)&&<div className="pf-reservation-activity"><b>{item.activityName||item.purpose}</b>{item.activityDetails&&<small>{item.activityDetails}</small>}</div>}
+      {item.scheduleType==='WEEKLY'&&<small className="pf-schedule-source">From the existing weekly room timetable</small>}
+    </article>;
   };
-  const clearFilters=()=>{setDate('');setTime('');setBuilding('');setRoomFilter('');setLookup(null);if(selected)loadPerson(selected);};
-  const availableRooms=filterOptions.rooms.filter(room=>!building||String(room.building||'').trim().toLowerCase()===building.trim().toLowerCase());
-  const ReservationCard=({item})=><article className="pf-reservation-card"><div className="pf-reservation-date"><CalendarDays size={16}/><b>{formatManilaDate(`${item.date}T12:00:00+08:00`)}</b><span className="pf-approved">APPROVED</span></div><div className="pf-reservation-place"><MapPin size={17}/><div><b>{item.roomName}</b><span>{item.building||'Building not specified'}{item.floor?` · ${item.floor}`:''}</span></div></div><div className="pf-reservation-time"><Clock3 size={15}/>{item.startTime} – {item.endTime}</div></article>;
-  const Section=({title,subtitle,items,empty,kind})=><section className={`pf-timeline-section pf-${kind}`}><div className="pf-section-heading"><div><span>{title}</span><small>{subtitle}</small></div><b>{items.length}</b></div>{items.length?<div className="pf-reservation-list">{items.map(item=><ReservationCard key={item.id} item={item}/>)}</div>:<div className="pf-empty-inline">{empty}</div>}</section>;
+  const groupByDate=items=>(items||[]).reduce((groups,item)=>{(groups[item.date] ||= []).push(item);return groups;},{});
+  const previousGroups=groupByDate(detail?.previous);
+  const upcomingGroups=groupByDate(detail?.upcoming);
+  const renderGroups=(groups,items)=>Object.entries(groups).sort(([a],[b])=>a.localeCompare(b)).map(([date,dateItems])=>{
+    const dayName=new Intl.DateTimeFormat('en-US',{weekday:'long',timeZone:'Asia/Manila'}).format(new Date(`${date}T12:00:00+08:00`));
+    return <section className="pf-date-group" key={date}>
+      <div className="pf-date-group-heading"><b>{dayName}</b><span>{formatManilaDate(`${date}T12:00:00+08:00`)}</span><small>{dateItems.length} {dateItems.length===1?'schedule':'schedules'}</small></div>
+      <div className="pf-upcoming-items">{dateItems.map(item=><ReservationCard key={`${item.scheduleType||'reservation'}-${item.id}`} item={item}/>)}</div>
+    </section>;
+  });
 
   return <div className="page person-finder-page">
-    <div className="pf-privacy-note"><Info size={17}/><span>Person Finder shows <b>scheduled room locations only</b>. An approved reservation does not confirm physical presence.</span></div>
-    <section className="pf-search-panel"><div className="pf-search-heading"><div className="pf-search-icon"><Users size={22}/></div><div><h2>Find personnel</h2><p>Search registered CMDI accounts by first name, last name, or full name.</p></div></div><label className="pf-search-box"><Search size={19}/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search personnel by name…" aria-label="Search personnel by name"/><kbd>2+ characters</kbd></label>
-      {loading&&<div className="pf-search-state"><span className="global-search-spinner"/> Searching registered accounts…</div>}
+    <div className="pf-privacy-note"><Info size={17}/><span>Person Finder shows <b>scheduled room locations only</b>. A timetable or approved reservation does not confirm physical presence.</span></div>
+    <section className="pf-search-panel">
+      <div className="pf-search-heading"><div className="pf-search-icon"><Users size={22}/></div><div><h2>Find a person</h2><p>Search active RÉROOM accounts and Teachers listed in existing weekly room schedules.</p></div></div>
+      <label className="pf-search-box"><Search size={19}/><input value={query} onChange={event=>setQuery(event.target.value)} placeholder="Search Teachers by name…" aria-label="Search Teachers by name"/><kbd>2+ characters</kbd></label>
+      {loading&&<div className="pf-search-state"><span className="global-search-spinner"/> Searching accounts and weekly timetables…</div>}
       {error&&<div className="alert danger"><CircleAlert size={17}/>{error}</div>}
-      {query.trim().length<2&&!selected&&<div className="pf-search-hint">Enter at least two characters to search active registered accounts.</div>}
-      {!loading&&query.trim().length>=2&&people.length===0&&!error&&<div className="pf-search-hint">No matching personnel found. Check the spelling and try again.</div>}
-      {people.length>0&&<div className="pf-people-results">{people.map(person=>{const current=person.currentScheduledLocations||[];return <button key={person.id} className={`pf-person-result ${selected?.id===person.id?'active':''}`} onClick={()=>loadPerson(person)}><span className="pf-person-avatar">{initials(person.name)}</span><span className="pf-person-copy"><b>{person.name}</b><small>{displayRole(person.role)}</small>{current.length>0&&<em><MapPin size={13}/>{current.length>1?'Multiple approved reservations now':`${current[0].roomName} · ${current[0].building}`}</em>}</span><ChevronRight size={18}/></button>;})}</div>}
+      {query.trim().length<2&&!selected&&<div className="pf-search-hint">Enter at least two characters to search registered accounts and schedule-only Teachers.</div>}
+      {!loading&&query.trim().length>=2&&people.length===0&&!error&&<div className="pf-search-hint">No matching active account or weekly Teacher timetable found.</div>}
+      {people.length>0&&<div className="pf-people-results">{people.map(person=>{
+        const current=person.currentScheduledLocations||[];
+        const currentLabel=current.length>1?'Multiple scheduled locations now':current.length?`${current[0].roomName} · ${current[0].building||'Building not specified'}`:'';
+        return <button key={person.id} className={`pf-person-result ${selected?.id===person.id?'active':''}`} onClick={()=>loadPerson(person)}>
+          <span className="pf-person-avatar">{initials(person.name)}</span>
+          <span className="pf-person-copy"><b>{person.name}</b><small>{person.scheduleOnly?'Weekly timetable only · No RÉROOM account':`${displayRole(person.role)} · Existing RÉROOM account`}</small>
+            {currentLabel&&<em><MapPin size={13}/>{currentLabel}</em>}
+          </span><ChevronRight size={18}/>
+        </button>;
+      })}</div>}
     </section>
+
     {selected&&<>
-      <section className="pf-profile-card"><span className="pf-person-avatar large">{initials(selected.name)}</span><div><span className="eyebrow">PERSONNEL RECORD</span><h2>{selected.name}</h2><p>{displayRole(selected.role)} · Scheduled location overview</p></div><button className="outline-btn pf-clear-person" onClick={()=>{setSelected(null);setDetail(null);setLookup(null);}}>Clear selection</button></section>
-      {detailLoading&&!detail&&<div className="pf-loading-panel"><span className="global-search-spinner"/> Loading approved reservation records…</div>}
+      <section className="pf-profile-card">
+        <span className="pf-person-avatar large">{initials(selected.name)}</span>
+        <div><span className="eyebrow">{selected.scheduleOnly?'WEEKLY TIMETABLE RECORD':'PERSONNEL RECORD'}</span><h2>{detail?.person?.name||selected.name}</h2><p>{selected.scheduleOnly?'Teacher without a RÉROOM account':'Existing RÉROOM account'} · Scheduled location overview</p></div>
+        <button className="outline-btn pf-clear-person" onClick={clearSelection}>Clear selection</button>
+      </section>
+      {detailLoading&&!detail&&<div className="pf-loading-panel"><span className="global-search-spinner"/> Loading actual schedule records…</div>}
       {detail&&<>
-        <section className="pf-current-panel"><div className="pf-current-heading"><div><span className="eyebrow">NOW</span><h3>Current scheduled location</h3></div><span className="pf-live-label"><i/> Based on approved reservation</span></div>
-          {detail.current.length===0?<div className="pf-no-current"><MapPin size={21}/><div><b>No current scheduled location.</b><span>This person has no approved reservation covering the current Asia/Manila time.</span></div></div>:<div className="pf-current-grid">{detail.current.map(item=><ReservationCard key={item.id} item={item}/>)}</div>}
-          {detail.current.length>1&&<div className="pf-conflict-note"><AlertTriangle size={16}/> Multiple approved reservations overlap this time. The system is showing all matches rather than choosing one location.</div>}
+        <section className="pf-current-panel">
+          <div className="pf-current-heading"><div><span className="eyebrow">CURRENT SCHEDULE</span><h3>Scheduled location</h3></div><span className="pf-live-label"><i/> Asia/Manila · Live schedule view</span></div>
+          {detail.current.length===0
+            ?<div className="pf-no-current"><MapPin size={21}/><div><b>No scheduled location at this time.</b><span>There is no active weekly timetable entry or approved reservation covering the current Asia/Manila time.</span></div></div>
+            :<div className="pf-current-grid">{detail.current.map(item=><ReservationCard key={`${item.scheduleType||'reservation'}-${item.id}`} item={item}/>)}</div>}
+          {detail.current.length>1&&<div className="pf-conflict-note"><AlertTriangle size={16}/> Multiple schedule records overlap the current time. All matching records are shown; no single location is assumed.</div>}
         </section>
-        <div className="pf-timeline-grid"><Section title="EARLIER" subtitle="Previous approved reservations" items={detail.earlier} empty={detail.permissions.canViewHistory?'No previous approved reservations.':'Earlier reservation history is available only to the account owner and authorized administrators.'} kind="earlier"/><Section title="LATER" subtitle="Upcoming approved reservations" items={detail.later} empty="No upcoming approved reservations." kind="later"/></div>
-        <section className="pf-filter-panel"><div className="pf-filter-heading"><div><h3>Find a scheduled location</h3><p>Choose a date and time to check approved room reservations.</p></div><span className="pf-timezone">Asia/Manila</span></div><div className="pf-filter-controls"><label>Date<input type="date" value={date} onChange={e=>setDate(e.target.value)}/></label><label>Time<input type="time" value={time} onChange={e=>setTime(e.target.value)}/></label><label>Building (optional)<select value={building} onChange={e=>{setBuilding(e.target.value);setRoomFilter('');}}><option value="">All buildings</option>{filterOptions.buildings.map(value=><option key={value} value={value}>{value}</option>)}</select></label><label>Room (optional)<select value={roomFilter} onChange={e=>setRoomFilter(e.target.value)}><option value="">All rooms</option>{availableRooms.map(room=><option key={room.id} value={room.name}>{room.name} · {room.building}</option>)}</select></label><button className="primary-btn" onClick={runLookup}><Search size={16}/> Find location</button><button className="outline-btn" onClick={clearFilters}>Clear</button></div>
-          {lookup&&<div className="pf-lookup-result"><b>{lookup.matches.length===0?'No scheduled room location found for the selected date and time.':lookup.matches.length===1?'Scheduled location found':'Multiple approved reservations match this date and time.'}</b>{lookup.matches.length>0&&<div className="pf-current-grid">{lookup.matches.map(item=><ReservationCard key={item.id} item={item}/>)}</div>}{lookup.conflict&&<small>Overlapping approved reservations are shown together; no single location is assumed.</small>}</div>}
-        </section>
+
+        <div className="pf-timeline-grid">
+          <section className="pf-timeline-section pf-previous-schedule">
+            <div className="pf-section-heading"><div><span>PREVIOUS SCHEDULES — LAST 7 DAYS</span><small>Recurring timetable occurrences and permitted earlier reservation records</small></div><b>{(detail.previous||[]).length}</b></div>
+            {detail.previous?.length?<div className="pf-upcoming-date-groups">{renderGroups(previousGroups,detail.previous)}</div>:<div className="pf-empty-inline">{detail.permissions?.canViewHistory?'No previous schedules were found within the last 7 days.':'No previous recurring timetable entries were found within the last 7 days.'}</div>}
+          </section>
+
+          <section className="pf-timeline-section pf-upcoming-schedule">
+            <div className="pf-section-heading"><div><span>UPCOMING SCHEDULE — NEXT 7 DAYS</span><small>Recurring timetable entries and approved reservations · Asia/Manila</small></div><b>{(detail.upcoming||[]).length}</b></div>
+            {detail.upcoming?.length?<div className="pf-upcoming-date-groups">{renderGroups(upcomingGroups,detail.upcoming)}</div>:<div className="pf-empty-inline">No upcoming schedules were found within the next 7 days.</div>}
+          </section>
+        </div>
+        <p className="pf-timezone">Schedule records are sourced from RÉROOM weekly room timetables and approved reservations. They do not establish physical attendance.</p>
       </>}
     </>}
-    {!selected&&<div className="pf-first-state"><UserRound size={25}/><b>Select a person to view scheduled room locations</b><span>Only approved reservations appear in the timeline.</span></div>}
+    {!selected&&<div className="pf-first-state"><UserRound size={25}/><b>Select a person to view scheduled locations</b><span>Search results include account holders and Teachers whose names exist only in weekly room schedules.</span></div>}
   </div>;
 }
 
@@ -2454,13 +2487,22 @@ function ReservationModal({
 
   useEffect(() => {
   let cancelled = false;
+  let firstLoad = true;
+  let hasSuccessfulLoad = false;
+  let refreshInFlight = false;
 
   if (!room?.id || !form.date) return;
 
-  let firstLoad = true;
+  // A room/date change must not briefly reuse the previous room's gaps.
+  setScheduleLoading(true);
+  setScheduleError('');
+  setSchedule({ weekly: [], reservations: [] });
+  setScheduleSegments([]);
 
   const refreshSchedule = async () => {
-    if (firstLoad) setScheduleLoading(true);
+    // Prevent overlapping 10-second polls from returning out of order.
+    if (cancelled || refreshInFlight) return;
+    refreshInFlight = true;
 
     try {
       const data = await api(
@@ -2469,47 +2511,45 @@ function ReservationModal({
 
       if (cancelled) return;
 
-      setSchedule({
-        weekly: data.weekly || [],
-        reservations: data.reservations || []
-      });
-
       const serverWindowMatches =
         Number(data.operatingStart) === RESERVATION_WINDOW_START_MINUTES &&
         Number(data.operatingEnd) === RESERVATION_WINDOW_END_MINUTES;
-
-      setScheduleSegments(
-        Array.isArray(data.segments) ? data.segments : []
-      );
 
       if (!serverWindowMatches) {
         setScheduleError(RESERVATION_WINDOW_SYNC_ERROR);
         return;
       }
 
+      if (!Array.isArray(data.segments) || data.segments.length === 0) {
+        throw new Error('The room schedule returned no availability segments.');
+      }
+
+      setSchedule({
+        weekly: Array.isArray(data.weekly) ? data.weekly : [],
+        reservations: Array.isArray(data.reservations) ? data.reservations : []
+      });
+      setScheduleSegments(data.segments);
+      hasSuccessfulLoad = true;
       setScheduleError('');
     } catch (e) {
       if (cancelled) return;
 
-      setScheduleError(
-        e.message || 'Unable to refresh the room schedule.'
-      );
-
-      if (firstLoad) {
+      // A temporary polling/network failure must not erase valid recommendations
+      // from the most recent successful schedule response. Only an initial load
+      // failure leaves the recommendation panel in an error state.
+      if (!hasSuccessfulLoad) {
+        setScheduleError(e.message || 'Unable to refresh the room schedule.');
         setSchedule({ weekly: [], reservations: [] });
         setScheduleSegments([]);
       }
     } finally {
-      if (!cancelled && firstLoad) {
-        setScheduleLoading(false);
-      }
-
+      refreshInFlight = false;
+      if (!cancelled && firstLoad) setScheduleLoading(false);
       firstLoad = false;
     }
   };
 
   refreshSchedule();
-
   const timer = setInterval(refreshSchedule, 10000);
 
   return () => {
@@ -2674,20 +2714,43 @@ const availability = useMemo(() => {
   operatingEnd
 ]);
   const recommendations=useMemo(()=>{
-    if(!requestedDuration||scheduleLoading||scheduleError||!scheduleSegments.length)return [];
-    const today=localTodayISO();
-    const now=new Date();
-    const currentMinute=manilaCurrentMinutes(now);
-    return scheduleSegments
-      .filter(segment=>segment.status==='AVAILABLE')
-      .map(segment=>{
-        const start=Math.max(segment.start,form.date===today?currentMinute:operatingStart);
-        const end=Math.min(segment.end,operatingEnd);
-        return {start,end,duration:end-start};
+    if(!Number.isFinite(requestedDuration)||requestedDuration<=0||scheduleLoading||scheduleError||!Array.isArray(scheduleSegments)||!scheduleSegments.length)return [];
+
+    const today=manilaTodayISO();
+    const currentMinute=manilaCurrentMinutes(new Date());
+    const earliestAllowed=form.date===today?Math.max(operatingStart,currentMinute):operatingStart;
+    const hasSelectedInterval=Number.isFinite(requestedStart)&&Number.isFinite(requestedEnd)&&requestedEnd>requestedStart;
+
+    // Subtract only the selected interval from each available segment.
+    // Do not discard a whole available segment just because it contains
+    // the currently selected time; the remaining portions are valid options.
+    const candidateGaps=scheduleSegments
+      .filter(segment=>String(segment.status||'').toUpperCase()==='AVAILABLE')
+      .flatMap(segment=>{
+        const segmentStart=Number(segment.start);
+        const segmentEnd=Number(segment.end);
+        if(!Number.isFinite(segmentStart)||!Number.isFinite(segmentEnd))return [];
+
+        const start=Math.max(segmentStart,earliestAllowed,operatingStart);
+        const end=Math.min(segmentEnd,operatingEnd);
+        if(end<=start)return [];
+
+        if(!hasSelectedInterval||requestedEnd<=start||requestedStart>=end){
+          return [{start,end,duration:end-start}];
+        }
+
+        const remaining=[];
+        const beforeEnd=Math.min(end,requestedStart);
+        if(beforeEnd>start)remaining.push({start,end:beforeEnd,duration:beforeEnd-start});
+
+        const afterStart=Math.max(start,requestedEnd);
+        if(end>afterStart)remaining.push({start:afterStart,end,duration:end-afterStart});
+        return remaining;
       })
-      .filter(g=>g.end>g.start&&g.duration>=requestedDuration)
-      .filter(g=>!(requestedStart<g.end&&g.start<requestedEnd))
-      .slice(0,5);
+      .filter(gap=>gap.duration>=requestedDuration)
+      .sort((a,b)=>a.start-b.start);
+
+    return candidateGaps.slice(0,5);
   },[requestedDuration,scheduleSegments,scheduleLoading,scheduleError,requestedStart,requestedEnd,form.date,operatingStart,operatingEnd]);
 
   const useSuggestedTime=(item)=>{
@@ -2971,7 +3034,7 @@ const visualBlocks = scheduleError
 
             <div className="suggestion-panel">
               <div className="suggestion-heading"><div><span className="eyebrow">SMART RECOMMENDATIONS</span><h3>Suggested available times</h3></div><Sparkles/></div>
-              {recommendations.length?<div className="suggestion-list">{recommendations.map((item,i)=><div className="suggestion-card" key={`${item.start}-${item.end}`}><div className="suggestion-time"><CheckCircle2/><div><b>{toClock(item.start)} – {toClock(Math.min(item.start+requestedDuration,item.end))}</b><span>Available for {Math.floor(item.duration/60)}h{item.duration%60?` ${item.duration%60}m`:''}</span></div></div><button type="button" className="text-btn" onClick={()=>useSuggestedTime(item)}>Use this time <ChevronRight/></button></div>)}</div>:<div className="suggestion-empty"><Sparkles/><span>{availability.state==='UNAVAILABLE'?'No available gap currently matches the requested duration. Try a shorter duration or another date.':'Enter a valid duration to see real available gaps.'}</span></div>}
+              {recommendations.length?<div className="suggestion-list">{recommendations.map((item,i)=><div className="suggestion-card" key={`${item.start}-${item.end}`}><div className="suggestion-time"><CheckCircle2/><div><b>{toClock(item.start)} – {toClock(Math.min(item.start+requestedDuration,item.end))}</b><span>Available for {Math.floor(item.duration/60)}h{item.duration%60?` ${item.duration%60}m`:''}</span></div></div><button type="button" className="text-btn" onClick={()=>useSuggestedTime(item)}>Use this time <ChevronRight/></button></div>)}</div>:<div className="suggestion-empty"><Sparkles/><span>{scheduleLoading?'Loading the latest schedule to find available gaps…':scheduleError?'Recommendations are temporarily unavailable because the room schedule could not be loaded.':availability.state==='UNAVAILABLE'?'No available gap currently matches the requested duration. Try a shorter duration or another date.':!requestedDuration?'Enter a valid start and end time to see available gaps.':'No other available gap matches the selected duration. Try a shorter duration or another date.'}</span></div>}
             </div>
           </section>
         </div>
@@ -3010,7 +3073,51 @@ function Calendar({
   const [calendarRecommendationError,setCalendarRecommendationError]=useState('');
   const [showUnavailable,setShowUnavailable]=useState(false);
   const [availabilityRetry,setAvailabilityRetry]=useState(0);
+  const [calendarView,setCalendarView]=useState('MONTH');
+  const [dailyPanelOpen,setDailyPanelOpen]=useState(false);
+  const [dailyPopupPosition,setDailyPopupPosition]=useState(null);
+  const dailyPopupRef=useRef(null);
+  const dailyDateAnchorRef=useRef(null);
+  const [scheduleRows,setScheduleRows]=useState([]);
+  const [monthFilteredScheduleRows,setMonthFilteredScheduleRows]=useState([]);
+  const [scheduleLoading,setScheduleLoading]=useState(false);
+  const [scheduleError,setScheduleError]=useState('');
+  const [scheduleFilters,setScheduleFilters]=useState({teacher:'',building:'',room:''});
+  const [selectedOwnEvent,setSelectedOwnEvent]=useState(null);
+  const [editingOwnEvent,setEditingOwnEvent]=useState(false);
+  const [ownEditForm,setOwnEditForm]=useState({date:'',timeSlot:'',attendees:'',purpose:'',eventType:'Other'});
+  const [ownEditSaving,setOwnEditSaving]=useState(false);
+  const [noteContent,setNoteContent]=useState('');
+  const [savedNote,setSavedNote]=useState('');
+  const [noteLoading,setNoteLoading]=useState(false);
+  const [noteSaving,setNoteSaving]=useState(false);
+  const [noteMessage,setNoteMessage]=useState('');
+  const [noteError,setNoteError]=useState('');
+  const noteLoadRequestId=useRef(0);
+  const scheduleRequestId=useRef(0);
   const selectedISO=toISO(selectedDate);
+  const openDailyPopup=(date,event)=>{
+    noteLoadRequestId.current+=1;setSelectedOwnEvent(null);setNoteLoading(false);setNoteContent('');setSavedNote('');setNoteMessage('');setNoteError('');setEditingOwnEvent(false);
+    const anchor=event?.currentTarget;
+    if(anchor)dailyDateAnchorRef.current=anchor;
+    const rect=anchor?.getBoundingClientRect?.()||null;
+    setSelectedDate(date);
+    setDailyPopupPosition(calculateCalendarPopupPosition({anchorRect:rect,viewportWidth:window.innerWidth,viewportHeight:window.innerHeight}));
+    setDailyPanelOpen(true);
+  };
+  const closeDailyPopup=()=>{if(selectedOwnEvent&&noteContent!==savedNote&&!window.confirm('You have unsaved note changes. Discard them?'))return;noteLoadRequestId.current+=1;setNoteLoading(false);setSelectedOwnEvent(null);setEditingOwnEvent(false);setDailyPanelOpen(false);setDailyPopupPosition(null);};
+  useEffect(()=>{
+    if(!dailyPanelOpen)return;
+    const reposition=()=>{
+      const anchor=dailyDateAnchorRef.current;
+      if(!anchor?.isConnected)return;
+      setDailyPopupPosition(calculateCalendarPopupPosition({anchorRect:anchor.getBoundingClientRect(),viewportWidth:window.innerWidth,viewportHeight:window.innerHeight}));
+    };
+    const outside=event=>{if(dailyPopupRef.current?.contains(event.target)||dailyDateAnchorRef.current?.contains(event.target))return;closeDailyPopup();};
+    const escape=event=>{if(event.key==='Escape')closeDailyPopup();};
+    document.addEventListener('pointerdown',outside,true);document.addEventListener('keydown',escape);window.addEventListener('resize',reposition);window.addEventListener('scroll',reposition,true);
+    return()=>{document.removeEventListener('pointerdown',outside,true);document.removeEventListener('keydown',escape);window.removeEventListener('resize',reposition);window.removeEventListener('scroll',reposition,true);};
+  },[dailyPanelOpen]);
   const monthLabel=viewMonth.toLocaleDateString('en-US',{month:'long',year:'numeric',timeZone:'UTC'});
   const firstDay=new Date(Date.UTC(viewMonth.getUTCFullYear(),viewMonth.getUTCMonth(),1,12)).getUTCDay();
   const daysInMonth=new Date(Date.UTC(viewMonth.getUTCFullYear(),viewMonth.getUTCMonth()+1,0,12)).getUTCDate();
@@ -3018,6 +3125,162 @@ function Calendar({
   const gridStart=new Date(Date.UTC(viewMonth.getUTCFullYear(),viewMonth.getUTCMonth(),1-firstDay,12));
   const gridEnd=new Date(Date.UTC(gridStart.getUTCFullYear(),gridStart.getUTCMonth(),gridStart.getUTCDate()+totalCalendarCells-1,12));
   const rangeStart=toISO(gridStart), rangeEnd=toISO(gridEnd);
+
+
+
+  const weekStartDate=useMemo(()=>{
+    const day=selectedDate.getUTCDay();
+    return new Date(Date.UTC(selectedDate.getUTCFullYear(),selectedDate.getUTCMonth(),selectedDate.getUTCDate()-((day+6)%7),12));
+  },[selectedISO]);
+  const weekEndDate=new Date(Date.UTC(weekStartDate.getUTCFullYear(),weekStartDate.getUTCMonth(),weekStartDate.getUTCDate()+6,12));
+  const scheduleFetchStart=calendarView==='WEEK'?toISO(weekStartDate):((calendarView==='DAY'||dailyPanelOpen)?selectedISO:'');
+  const scheduleFetchEnd=calendarView==='WEEK'?toISO(weekEndDate):((calendarView==='DAY'||dailyPanelOpen)?selectedISO:'');
+
+  useEffect(()=>{
+    if(!scheduleFetchStart||!scheduleFetchEnd)return;
+    let cancelled=false;
+    const controller=new AbortController();
+    const requestId=++scheduleRequestId.current;
+    setScheduleLoading(true);
+    api(`/api/calendar/schedules?startDate=${encodeURIComponent(scheduleFetchStart)}&endDate=${encodeURIComponent(scheduleFetchEnd)}`,{signal:controller.signal})
+      .then(result=>{
+        if(cancelled||requestId!==scheduleRequestId.current)return;
+        setScheduleRows(Array.isArray(result.schedules)?result.schedules:[]);
+        setScheduleError('');
+      })
+      .catch(error=>{if(!cancelled&&error.name!=='AbortError')setScheduleError(error.message||'Unable to load campus schedules.');})
+      .finally(()=>{if(!cancelled&&requestId===scheduleRequestId.current)setScheduleLoading(false);});
+    return()=>{cancelled=true;controller.abort();};
+  },[scheduleFetchStart,scheduleFetchEnd]);
+
+  // Live refresh is deliberately limited to the selected-day panel while it is
+  // open in Month view. Week and Day views load their data once on entry.
+  useEffect(()=>{
+    if(calendarView!=='MONTH'||!dailyPanelOpen||!scheduleFetchStart||!scheduleFetchEnd)return;
+    let cancelled=false;
+    let inFlight=false;
+    let pending=false;
+    let activeController=null;
+    const refresh=async()=>{
+      if(cancelled)return;
+      if(inFlight){pending=true;return;}
+      inFlight=true;
+      activeController=new AbortController();
+      const requestId=++scheduleRequestId.current;
+      try{
+        const result=await api(`/api/calendar/schedules?startDate=${encodeURIComponent(scheduleFetchStart)}&endDate=${encodeURIComponent(scheduleFetchEnd)}`,{signal:activeController.signal});
+        if(!cancelled&&requestId===scheduleRequestId.current){
+          setScheduleRows(Array.isArray(result.schedules)?result.schedules:[]);
+          setScheduleError('');
+        }
+      }catch(error){
+        if(!cancelled&&error.name!=='AbortError')setScheduleError(error.message||'Unable to refresh the selected-day schedule.');
+      }finally{
+        inFlight=false;
+        if(!cancelled&&pending){pending=false;refresh();}
+      }
+    };
+    const timer=window.setInterval(refresh,15000);
+    const onSystemChange=()=>refresh();
+    const onFocus=()=>{if(document.visibilityState==='visible')refresh();};
+    window.addEventListener('reroom-system-change',onSystemChange);
+    window.addEventListener('focus',onFocus);
+    return()=>{cancelled=true;window.clearInterval(timer);window.removeEventListener('reroom-system-change',onSystemChange);window.removeEventListener('focus',onFocus);activeController?.abort();pending=false;};
+  },[calendarView,dailyPanelOpen,scheduleFetchStart,scheduleFetchEnd]);
+
+  useEffect(()=>{
+    if(calendarView!=='MONTH'){setMonthFilteredScheduleRows([]);return;}
+    let cancelled=false;
+    let timer=null;
+    let interval=null;
+    let controller=null;
+    const refresh=async()=>{
+      controller?.abort();
+      controller=new AbortController();
+      try{
+        const result=await api(`/api/calendar/schedules?startDate=${encodeURIComponent(rangeStart)}&endDate=${encodeURIComponent(rangeEnd)}`,{signal:controller.signal});
+        if(!cancelled)setMonthFilteredScheduleRows(Array.isArray(result.schedules)?result.schedules:[]);
+      }catch(error){if(!cancelled&&error.name!=='AbortError')setMonthFilteredScheduleRows([]);}
+    };
+    timer=window.setTimeout(()=>{
+      refresh();
+      if(dailyPanelOpen){interval=window.setInterval(refresh,15000);window.addEventListener('reroom-system-change',refresh);}
+    },160);
+    return()=>{cancelled=true;window.clearTimeout(timer);if(interval)window.clearInterval(interval);window.removeEventListener('reroom-system-change',refresh);controller?.abort();};
+  },[calendarView,dailyPanelOpen,rangeStart,rangeEnd]);
+
+  const filteredSchedules=useMemo(()=>scheduleRows.filter(item=>
+    (!scheduleFilters.teacher||String(item.teacherName||'').toLowerCase().includes(scheduleFilters.teacher.toLowerCase()))&&
+    (!scheduleFilters.building||String(item.building||'').toLowerCase().includes(scheduleFilters.building.toLowerCase()))&&
+    (!scheduleFilters.room||String(item.roomName||'').toLowerCase().includes(scheduleFilters.room.toLowerCase()))
+  ),[scheduleRows,scheduleFilters]);
+  const monthFilteredScheduleCounts=useMemo(()=>{
+    const counts={};
+    for(const item of monthFilteredScheduleRows){
+      if((!scheduleFilters.teacher||String(item.teacherName||'').toLowerCase().includes(scheduleFilters.teacher.toLowerCase()))&&
+         (!scheduleFilters.building||String(item.building||'').toLowerCase().includes(scheduleFilters.building.toLowerCase()))&&
+         (!scheduleFilters.room||String(item.roomName||'').toLowerCase().includes(scheduleFilters.room.toLowerCase())))
+        counts[item.date]=Number(counts[item.date]||0)+1;
+    }
+    return counts;
+  },[monthFilteredScheduleRows,scheduleFilters]);
+  const displayedScheduleDateCounts=monthFilteredScheduleCounts;
+  const monthEventsByDate=useMemo(()=>{const grouped={};for(const item of monthFilteredScheduleRows){if((scheduleFilters.teacher&&!String(item.teacherName||'').toLowerCase().includes(scheduleFilters.teacher.toLowerCase()))||(scheduleFilters.building&&!String(item.building||'').toLowerCase().includes(scheduleFilters.building.toLowerCase()))||(scheduleFilters.room&&!String(item.roomName||'').toLowerCase().includes(scheduleFilters.room.toLowerCase())))continue;(grouped[item.date]??=[]).push(item);}return grouped;},[monthFilteredScheduleRows,scheduleFilters]);
+  const ownReservationDates=new Set((reservations||[]).filter(item=>Number(item.userId)===Number(user?.id)||(item.userEmail&&String(item.userEmail).toLowerCase()===String(user?.email||'').toLowerCase())).map(item=>item.date));
+  const formatScheduleDate=iso=>new Date(`${iso}T12:00:00Z`).toLocaleDateString('en-US',{weekday:'long',month:'long',day:'numeric',year:'numeric',timeZone:'UTC'});
+  const formatScheduleTime=minutes=>{if(!Number.isFinite(Number(minutes)))return 'Time unavailable';const h=Math.floor(Number(minutes)/60),m=Number(minutes)%60;return `${String(h%12||12).padStart(2,'0')}:${String(m).padStart(2,'0')} ${h>=12?'PM':'AM'}`;};
+  const scheduleConflicts=item=>{
+    if(!Number.isFinite(item.startMinutes)||!Number.isFinite(item.endMinutes))return {room:false,personal:false};
+    const overlaps=scheduleRows.filter(other=>other.id!==item.id&&other.date===item.date&&Number.isFinite(other.startMinutes)&&Number.isFinite(other.endMinutes)&&campusIntervalsOverlap(item.startMinutes,item.endMinutes,other.startMinutes,other.endMinutes));
+    const sameRoom=other=>((item.facilityId!=null&&other.facilityId!=null&&Number(item.facilityId)===Number(other.facilityId))||(String(item.building).toLowerCase()===String(other.building).toLowerCase()&&String(item.roomName).toLowerCase()===String(other.roomName).toLowerCase()));
+    return {room:overlaps.some(sameRoom),personal:Boolean(item.isOwn&&overlaps.some(other=>other.isOwn))};
+  };
+  const personalNoteUrl=item=>item?.scheduleType==='WEEKLY'?`/api/weekly-room-schedules/${item.weeklyScheduleId}/personal-note`:`/api/reservations/${item.id}/personal-note`;
+  const openOwnScheduleEvent=async item=>{
+    if(!item?.isOwn)return;
+    const requestId=++noteLoadRequestId.current;
+    setSelectedOwnEvent(item);setEditingOwnEvent(false);setOwnEditForm({date:item.date||'',timeSlot:item.timeSlot||'',attendees:String(item.attendees??''),purpose:item.purpose||'',eventType:item.eventType||'Other'});setNoteContent('');setSavedNote('');setNoteMessage('');setNoteError('');setNoteLoading(true);
+    try{const url=personalNoteUrl(item);const result=await api(item.scheduleType==='WEEKLY'?`${url}?date=${encodeURIComponent(item.date)}`:url);if(requestId!==noteLoadRequestId.current)return;const content=String(result.note?.content||'');setNoteContent(content);setSavedNote(content);}
+    catch(error){if(requestId===noteLoadRequestId.current)setNoteError(error.message||'Unable to load your private note.');}
+    finally{if(requestId===noteLoadRequestId.current)setNoteLoading(false);}
+  };
+  const closeOwnScheduleEvent=()=>{
+    if(noteContent!==savedNote&&!window.confirm('You have unsaved note changes. Discard them?'))return;
+    noteLoadRequestId.current+=1;setNoteLoading(false);setSelectedOwnEvent(null);setEditingOwnEvent(false);setNoteError('');setNoteMessage('');
+  };
+  const savePersonalNote=async()=>{
+    if(!selectedOwnEvent||!noteContent.trim())return;
+    setNoteSaving(true);setNoteError('');setNoteMessage('');
+    try{const url=personalNoteUrl(selectedOwnEvent);const result=await api(url,{method:'PUT',body:JSON.stringify({content:noteContent,...(selectedOwnEvent.scheduleType==='WEEKLY'?{date:selectedOwnEvent.date}:{})})});const content=String(result.note?.content||noteContent);setNoteContent(content);setSavedNote(content);setNoteMessage('Private note saved.');}
+    catch(error){setNoteError(error.message||'Unable to save your private note.');}
+    finally{setNoteSaving(false);}
+  };
+  const saveOwnReservationEdits=async()=>{
+    if(!selectedOwnEvent||selectedOwnEvent.approvalStatus!=='PENDING')return;
+    setOwnEditSaving(true);setNoteError('');setNoteMessage('');
+    try{
+      const result=await api(`/api/reservations/${selectedOwnEvent.id}`,{method:'PUT',body:JSON.stringify({date:ownEditForm.date,timeSlot:ownEditForm.timeSlot,attendees:Number(ownEditForm.attendees),purpose:ownEditForm.purpose,eventType:ownEditForm.eventType,facilityId:selectedOwnEvent.facilityId,roomName:selectedOwnEvent.roomName,building:selectedOwnEvent.building})});
+      setSelectedOwnEvent(current=>({...current,date:result.date||ownEditForm.date,timeSlot:result.timeSlot||ownEditForm.timeSlot,purpose:result.purpose||ownEditForm.purpose,approvalStatus:result.status||current.approvalStatus}));
+      setEditingOwnEvent(false);setNoteMessage('Reservation changes saved. The existing approval workflow remains in effect.');
+      window.dispatchEvent(new CustomEvent('reroom-system-change',{detail:{type:'RESERVATION_UPDATED'}}));
+    }catch(error){setNoteError(error.message||'Unable to update this reservation.');}
+    finally{setOwnEditSaving(false);}
+  };
+  const deletePersonalNote=async()=>{
+    if(!selectedOwnEvent||!savedNote||!window.confirm('Delete your private note for this reservation?'))return;
+    setNoteSaving(true);setNoteError('');setNoteMessage('');
+    try{const url=personalNoteUrl(selectedOwnEvent);await api(selectedOwnEvent.scheduleType==='WEEKLY'?`${url}?date=${encodeURIComponent(selectedOwnEvent.date)}`:url,{method:'DELETE'});setNoteContent('');setSavedNote('');setNoteMessage('Private note deleted.');}
+    catch(error){setNoteError(error.message||'Unable to delete your private note.');}
+    finally{setNoteSaving(false);}
+  };
+  const changeSelectedDay=offset=>{if(selectedOwnEvent&&noteContent!==savedNote&&!window.confirm('You have unsaved note changes. Discard them?'))return;noteLoadRequestId.current+=1;setNoteLoading(false);setNoteContent('');setSavedNote('');setNoteMessage('');setNoteError('');setSelectedOwnEvent(null);setEditingOwnEvent(false);const next=new Date(Date.UTC(selectedDate.getUTCFullYear(),selectedDate.getUTCMonth(),selectedDate.getUTCDate()+offset,12));setSelectedDate(next);setViewMonth(new Date(Date.UTC(next.getUTCFullYear(),next.getUTCMonth(),1,12)));};
+  const resetScheduleFilters=()=>setScheduleFilters({teacher:'',building:'',room:''});
+  const renderScheduleEvent=item=>{
+    const conflicts=scheduleConflicts(item);
+    const approvalLabel=item.approvalStatus==='APPROVED'?'Approved · Confirmed':item.approvalStatus==='PENDING'?'Pending · Awaiting approval':'Recurring class · Weekly timetable';
+    const content=<><div className="campus-event-top"><b>{item.teacherName}</b><span className={`campus-approval ${String(item.approvalStatus||'scheduled').toLowerCase()}`}>{approvalLabel}</span></div><div className="campus-event-time"><Clock3 size={14}/>{item.timeSlot||'Time not specified'}</div><div className="campus-event-place"><Building2 size={14}/>{item.building} <span>·</span> <DoorOpen size={14}/>{item.roomName}</div>{(item.purpose||item.activityDetails)&&<p className="campus-event-purpose">{item.purpose||''}{item.activityDetails&&item.activityDetails!==item.purpose?` · ${item.activityDetails}`:''}</p>}<div className="campus-event-bottom"><span className={`campus-time-status ${(item.timeStatus||'upcoming').toLowerCase()}`}>{item.approvalStatus==='PENDING'?'Requested time: ':''}{item.timeStatus||'UPCOMING'}</span>{conflicts.room&&<span className="campus-conflict">Room overlap</span>}{conflicts.personal&&<span className="campus-conflict">Your schedule overlap</span>}{item.isOwn&&<span className="campus-own-label">Your schedule · Notes</span>}</div></>;
+    return item.isOwn?<button type="button" key={item.id} className={`campus-schedule-event own ${String(item.approvalStatus||'scheduled').toLowerCase()}`} onClick={()=>openOwnScheduleEvent(item)}>{content}</button>:<article key={item.id} className={`campus-schedule-event ${String(item.approvalStatus||'scheduled').toLowerCase()}`}>{content}</article>;
+  };
 
   useEffect(()=>{
     let cancelled=false;
@@ -3037,12 +3300,15 @@ function Calendar({
         first=false;
       }
     };
-    // Load once for the visible date range. Do not poll the database on a timer;
-    // refresh when the user returns to the tab or explicitly retries instead.
+    // Keep the existing facility-availability indicator refresh at 15 seconds.
+    // The selected-day schedule has its own panel-scoped refresh lifecycle.
     refresh();
+    const timer=window.setInterval(refresh,15000);
     const onFocus=()=>refresh();
+    const onSystemChange=()=>refresh();
     window.addEventListener('focus',onFocus);
-    return()=>{cancelled=true;window.removeEventListener('focus',onFocus);};
+    window.addEventListener('reroom-system-change',onSystemChange);
+    return()=>{cancelled=true;window.clearInterval(timer);window.removeEventListener('focus',onFocus);window.removeEventListener('reroom-system-change',onSystemChange);};
   },[rangeStart,rangeEnd,availabilityRetry]);
 
   const selectedDay=availabilityData[selectedISO];
@@ -3113,20 +3379,59 @@ function Calendar({
     {focusInstructor&&<section className="calendar-instructor-search-match"><div><span className="eyebrow">TIMETABLE MATCH</span><strong>{focusInstructor.title}</strong><p>{focusInstructor.description}</p></div><button type="button" className="text-btn" onClick={onClearInstructorSearch}>Clear <X/></button></section>}
     <section className="monthly-calendar-card" data-guide-target="calendar-month">
       <div className="monthly-calendar-header">
-        <button className="calendar-month-button" onClick={()=>changeMonth(-1)} aria-label="Previous month" title="Previous month"><ChevronLeft/></button>
-        <div className="monthly-calendar-title"><span className="eyebrow">MONTH</span><h3>{monthLabel}</h3></div>
-        <div className="monthly-calendar-actions"><button className="today-btn" onClick={()=>{setViewMonth(new Date(Date.UTC(todayYear,todayMonth-1,1,12)));setSelectedDate(today);}}>Today</button><button className="calendar-month-button" onClick={()=>changeMonth(1)} aria-label="Next month" title="Next month"><ChevronRight/></button></div>
+        <div className="calendar-view-switch" role="group" aria-label="Calendar view">{['MONTH','WEEK','DAY'].map(view=><button type="button" key={view} className={calendarView===view?'active':''} aria-pressed={calendarView===view} onClick={()=>{setCalendarView(view);closeDailyPopup();}}>{view[0]+view.slice(1).toLowerCase()}</button>)}</div>
+        {calendarView==='MONTH'&&<>
+          <button className="calendar-month-button" onClick={()=>changeMonth(-1)} aria-label="Previous month" title="Previous month"><ChevronLeft/></button>
+          <div className="monthly-calendar-title"><span className="eyebrow">MONTH</span><h3>{monthLabel}</h3></div>
+          <div className="monthly-calendar-actions"><button className="today-btn" onClick={()=>{setViewMonth(new Date(Date.UTC(todayYear,todayMonth-1,1,12)));setSelectedDate(today);}}>Today</button><button className="calendar-month-button" onClick={()=>changeMonth(1)} aria-label="Next month" title="Next month"><ChevronRight/></button></div>
+        </>}
+      {calendarView!=='MONTH'&&<div className="calendar-range-navigation"><button type="button" className="calendar-month-button" onClick={()=>changeSelectedDay(calendarView==='WEEK'?-7:-1)} aria-label="Previous period"><ChevronLeft/></button><div className="monthly-calendar-title"><span className="eyebrow">{calendarView} VIEW</span><h3>{calendarView==='WEEK'?`${formatScheduleDate(toISO(weekStartDate))} – ${new Date(`${toISO(weekEndDate)}T12:00:00Z`).toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric',timeZone:'UTC'})}`:displayDate}</h3></div><button type="button" className="today-btn" onClick={()=>{setSelectedDate(today);setViewMonth(new Date(Date.UTC(todayYear,todayMonth-1,1,12)));}}>Today</button><button type="button" className="calendar-month-button" onClick={()=>changeSelectedDay(calendarView==='WEEK'?7:1)} aria-label="Next period"><ChevronRight/></button></div>}
       </div>
+      {calendarView==='MONTH'&&<>
       <div className="monthly-calendar-weekdays">{['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'].map(day=><div key={day} aria-label={day}><span className="weekday-full" aria-hidden="true">{day}</span><span className="weekday-short" aria-hidden="true">{day.slice(0,3)}</span></div>)}</div>
       <div className="monthly-calendar-grid">
-        {calendarCells.map(cell=><button key={cell.iso} type="button" className={`monthly-calendar-day ${!cell.inMonth?'outside-month':''} ${cell.isToday?'is-today':''} ${cell.isSelected?'is-selected':''}`} onClick={()=>selectDate(cell.date)} aria-pressed={cell.isSelected}>
+        {calendarCells.map(cell=>{const dayItems=(monthEventsByDate[cell.iso]||[]).slice(0,2);const remaining=Math.max(0,Number(displayedScheduleDateCounts[cell.iso]||0)-dayItems.length);return <button key={cell.iso} type="button" className={`monthly-calendar-day ${!cell.inMonth?'outside-month':''} ${cell.isToday?'is-today':''} ${cell.isSelected?'is-selected':''}`} onClick={event=>openDailyPopup(cell.date,event)} aria-pressed={cell.isSelected}>
           <span className="monthly-calendar-day-number">{cell.day}</span>{cell.isToday&&<span className="monthly-calendar-today-label">Today</span>}
           {cell.inMonth&&<span className={`monthly-calendar-availability ${cell.status==='AVAILABLE'?'available':cell.status==='PARTIAL'?'limited':cell.status==='FULLY_BOOKED'?'unavailable':'no-schedule'}`} title={cell.status==='AVAILABLE'?'Available time slots exist':cell.status==='PARTIAL'?'Some facilities are partially booked':cell.status==='FULLY_BOOKED'?'All applicable facilities are fully booked':cell.status==='UNAVAILABLE'?'No operating schedule or outside booking period':'Loading availability'}><i className={`availability-dot ${cell.status==='AVAILABLE'?'available':cell.status==='PARTIAL'?'limited':cell.status==='FULLY_BOOKED'?'unavailable':''}`}/><span>{cell.status==='AVAILABLE'?'Available':cell.status==='PARTIAL'?'Partial':cell.status==='FULLY_BOOKED'?'Full':cell.status==='UNAVAILABLE'?'No schedule':'Loading'}</span></span>}
-        </button>)}
+          {dayItems.map(item=><span key={item.id} className={`calendar-cell-event ${item.isOwn?'own':''} ${String(item.approvalStatus||'scheduled').toLowerCase()}`}><b>{item.isOwn?'You':item.teacherName}</b><small>{item.timeSlot||'Time unavailable'}</small><small>{item.activityName||item.purpose||item.roomName}</small></span>)}
+          {remaining>0&&<span className="calendar-cell-more">+{remaining} more</span>}{ownReservationDates.has(cell.iso)&&!dayItems.some(item=>item.isOwn)&&<span className="calendar-personal-event-dot" title="You have a reservation on this date">Your schedule</span>}
+        </button>;})}
       </div>
       {availabilityLoading&&<div className="calendar-live-status"><RefreshCw className="spin" size={14}/> Checking current facility availability…</div>}
       {availabilityError&&<div className="calendar-error" role="alert"><AlertTriangle size={17}/><span>{availabilityError} The calendar is not showing assumed availability. Try again in a moment.</span><button type="button" className="text-btn" onClick={()=>setAvailabilityRetry(value=>value+1)}>Retry</button></div>}
+      </>}
+    {calendarView==='MONTH'&&dailyPanelOpen&&dailyPopupPosition&&<section ref={dailyPopupRef} className="campus-daily-popup" style={{left:dailyPopupPosition.left,top:dailyPopupPosition.top,width:dailyPopupPosition.width,maxHeight:dailyPopupPosition.maxHeight}} role="dialog" aria-modal="false" aria-label={`Schedules for ${displayDate}`}>
+      <div className="campus-daily-heading"><div><span className="eyebrow">DAILY SCHEDULE</span><h3>{displayDate}</h3><p>{selectedISO===todayISO?'Today · ':''}{filteredSchedules.filter(item=>item.date===selectedISO).length} scheduled entries</p></div><div className="campus-daily-actions"><button type="button" className="calendar-month-button" onClick={()=>changeSelectedDay(-1)} aria-label="Previous day"><ChevronLeft/></button><button type="button" className="calendar-month-button" onClick={()=>changeSelectedDay(1)} aria-label="Next day"><ChevronRight/></button><button type="button" className="calendar-month-button" onClick={closeDailyPopup} aria-label="Close daily schedule"><X/></button></div></div>
+      {selectedOwnEvent ? <div className="campus-popup-own-details">
+        <button type="button" className="text-btn campus-popup-back" onClick={closeOwnScheduleEvent}><ChevronLeft size={14}/> Back to {displayDate}</button>
+        <div className="campus-note-heading"><div><span className="eyebrow">YOUR SCHEDULE DETAILS</span><h3>{selectedOwnEvent.roomName}</h3><p>{selectedOwnEvent.building} · {formatScheduleDate(selectedOwnEvent.date)} · {selectedOwnEvent.timeSlot}</p></div></div>
+        <div className="campus-note-reservation-meta"><span className={`campus-approval ${String(selectedOwnEvent.approvalStatus||'').toLowerCase()}`}>{selectedOwnEvent.approvalStatus}</span><span>{selectedOwnEvent.purpose||'No purpose provided'}</span>{selectedOwnEvent.activityDetails&&<span>{selectedOwnEvent.activityDetails}</span>}{selectedOwnEvent.scheduleType==='RESERVATION'&&<span>{selectedOwnEvent.attendees||0} attendees · {selectedOwnEvent.eventType||'Other'}</span>}</div>
+        {selectedOwnEvent.scheduleType==='RESERVATION'&&selectedOwnEvent.approvalStatus==='PENDING'&&<div className="campus-edit-reservation"><button type="button" className="outline-btn" onClick={()=>setEditingOwnEvent(value=>!value)}><Pencil size={14}/>{editingOwnEvent?'Cancel editing':'Edit pending request'}</button>{editingOwnEvent&&<div className="campus-edit-reservation-fields"><label>Date<input type="date" value={ownEditForm.date} onChange={e=>setOwnEditForm(v=>({...v,date:e.target.value}))}/></label><label>Time slot<input value={ownEditForm.timeSlot} onChange={e=>setOwnEditForm(v=>({...v,timeSlot:e.target.value}))} placeholder="09:00 AM - 10:00 AM"/></label><label>Attendees<input type="number" min="1" step="1" value={ownEditForm.attendees} onChange={e=>setOwnEditForm(v=>({...v,attendees:e.target.value}))}/></label><label>Purpose<textarea value={ownEditForm.purpose} onChange={e=>setOwnEditForm(v=>({...v,purpose:e.target.value}))}/></label><button type="button" className="primary-btn" disabled={ownEditSaving||!ownEditForm.date||!ownEditForm.timeSlot.trim()||!Number.isInteger(Number(ownEditForm.attendees))||Number(ownEditForm.attendees)<1||!ownEditForm.purpose.trim()} onClick={saveOwnReservationEdits}>{ownEditSaving?'Saving…':'Save reservation changes'}</button></div>}</div>}
+        <div className="campus-personal-notes"><div><b>PRIVATE PERSONAL NOTE</b><small>Only your account can read, edit, or delete this note. Other Teachers, Admins, and Super Admins cannot view it. Notes are saved separately for each reservation or recurring-class date.</small></div>{noteLoading?<div className="calendar-live-status"><RefreshCw className="spin" size={14}/> Loading private note…</div>:<><textarea value={noteContent} maxLength={5000} onChange={event=>{setNoteContent(event.target.value);setNoteMessage('');}} placeholder="Write a private reminder for this reservation or class on this date…"/><div className="campus-note-footer"><span>{noteContent.length}/5000 characters</span><div>{savedNote&&<button type="button" className="text-btn danger-text" disabled={noteSaving} onClick={deletePersonalNote}><Trash2 size={14}/> Delete note</button>}<button type="button" className="primary-btn" disabled={noteSaving||!noteContent.trim()||noteContent===savedNote} onClick={savePersonalNote}>{noteSaving?'Saving…':'Save note'}</button></div></div></>}{noteMessage&&<p className="campus-note-success" role="status">{noteMessage}</p>}{noteError&&<p className="calendar-filter-hint" role="alert">{noteError}</p>}</div>
+      </div> : <>
+        <div className="campus-schedule-filters"><label><Search size={15}/><input value={scheduleFilters.teacher} onChange={e=>setScheduleFilters(v=>({...v,teacher:e.target.value}))} placeholder="Filter Teacher"/></label><label><Building2 size={15}/><input value={scheduleFilters.building} onChange={e=>setScheduleFilters(v=>({...v,building:e.target.value}))} placeholder="Filter building"/></label><label><DoorOpen size={15}/><input value={scheduleFilters.room} onChange={e=>setScheduleFilters(v=>({...v,room:e.target.value}))} placeholder="Filter room"/></label><button type="button" className="text-btn" onClick={resetScheduleFilters}>Reset</button></div>
+        {scheduleError&&<div className="calendar-error" role="alert"><AlertTriangle size={16}/>{scheduleError}</div>}
+        {scheduleLoading&&<div className="calendar-live-status"><RefreshCw className="spin" size={14}/> Loading schedules…</div>}
+        <div className="campus-popup-section"><div className="campus-popup-section-title"><b>MY SCHEDULE</b><span>{filteredSchedules.filter(item=>item.date===selectedISO&&item.isOwn).length}</span></div>
+          {filteredSchedules.filter(item=>item.date===selectedISO&&item.isOwn).length?<><p className="campus-popup-hint">Select one of your schedule entries to open its details and add, edit, or delete a private note for this date.</p><div className="campus-day-timeline">{filteredSchedules.filter(item=>item.date===selectedISO&&item.isOwn).map(renderScheduleEvent)}</div></>:!scheduleLoading&&<><p className="campus-popup-empty">You have no linked personal schedule entries for this date.</p><p className="campus-popup-hint">Your reservations appear here automatically. Recurring class schedules appear here when the timetable is linked to your teacher account. Ask an administrator to link any missing class timetable to your account.</p></>}
+        </div>
+        <div className="campus-popup-section"><div className="campus-popup-section-title"><b>ALL TEACHERS' SCHEDULES</b><span>{filteredSchedules.filter(item=>item.date===selectedISO).length}</span></div>
+          {filteredSchedules.filter(item=>item.date===selectedISO).length?<div className="campus-day-timeline">{filteredSchedules.filter(item=>item.date===selectedISO).map(renderScheduleEvent)}</div>:!scheduleLoading&&<p className="campus-popup-empty">No active Teacher timetable entries or PENDING/APPROVED reservations for this date.</p>}
+        </div>
+        <p className="calendar-refresh-note"><RefreshCw size={13}/> Updates while this popup is open. Timetables and reservations do not indicate physical attendance.</p>
+      </>}
+    </section>}
     </section>
+    {calendarView!=='MONTH'&&<section className={`campus-schedule-board ${calendarView.toLowerCase()}`}>
+      <div className="campus-schedule-board-heading"><div><span className="eyebrow">CAMPUS TEACHER SCHEDULES</span><h3>{calendarView==='WEEK'?'Weekly schedules':'Daily schedule'}</h3><p>Recurring Teacher timetable entries are shown separately from reservations. APPROVED and PENDING reservation statuses remain distinct; this calendar does not verify physical attendance.</p></div><span className="campus-schedule-count">{filteredSchedules.length} schedules</span></div>
+      <div className="campus-schedule-filters"><label><Search size={15}/><input value={scheduleFilters.teacher} onChange={e=>setScheduleFilters(v=>({...v,teacher:e.target.value}))} placeholder="Filter Teacher"/></label><label><Building2 size={15}/><input value={scheduleFilters.building} onChange={e=>setScheduleFilters(v=>({...v,building:e.target.value}))} placeholder="Filter building"/></label><label><DoorOpen size={15}/><input value={scheduleFilters.room} onChange={e=>setScheduleFilters(v=>({...v,room:e.target.value}))} placeholder="Filter room"/></label><button type="button" className="text-btn" onClick={resetScheduleFilters}>Reset filters</button></div>
+      {scheduleError&&<div className="calendar-error" role="alert"><AlertTriangle size={16}/>{scheduleError}</div>}
+      {scheduleLoading&&<div className="calendar-live-status"><RefreshCw className="spin" size={14}/> Loading campus schedules…</div>}
+      {calendarView==='WEEK'?<div className="campus-week-grid">{Array.from({length:7},(_,index)=>{const date=new Date(Date.UTC(weekStartDate.getUTCFullYear(),weekStartDate.getUTCMonth(),weekStartDate.getUTCDate()+index,12));const iso=toISO(date);const items=filteredSchedules.filter(item=>item.date===iso);return <section key={iso} className={`campus-week-day ${iso===selectedISO?'selected':''}`}><button type="button" className="campus-week-day-title" onClick={()=>{setSelectedDate(date);setViewMonth(new Date(Date.UTC(date.getUTCFullYear(),date.getUTCMonth(),1,12)));setCalendarView('DAY');}}><b>{date.toLocaleDateString('en-US',{weekday:'short',timeZone:'UTC'})}</b><span>{date.getUTCDate()}</span></button><div className="campus-week-day-events">{items.length?items.map(renderScheduleEvent):<small className="campus-empty-day">No Teacher schedules</small>}</div></section>;})}</div>:<div className="campus-day-timeline">{filteredSchedules.filter(item=>item.date===selectedISO).length?filteredSchedules.filter(item=>item.date===selectedISO).map(renderScheduleEvent):<div className="campus-empty-schedules"><CalendarDays size={24}/><b>No Teacher schedules for this date</b><span>There are no recurring timetable entries or APPROVED/PENDING Teacher reservations for {displayDate}.</span></div>}</div>}
+      <p className="calendar-refresh-note"><RefreshCw size={13}/> Schedule updates are refreshed every 15 seconds while this view is open and when authenticated reservation events arrive.</p>
+    </section>}
+
+
     <div className="selected-date-banner"><div><span className="eyebrow">SELECTED DATE</span><strong>{displayDate}</strong></div><div className="selected-date-stats"><span><b>{counts.available}</b> available</span><span><b>{counts.partial}</b> partial</span><span><b>{counts.full}</b> full</span></div></div>
     <section className="calendar-preferred-filter">
       <div><span className="eyebrow">OPTIONAL TIME PREFERENCE</span><h3>Find a room for a specific time</h3><p>Rooms that can accommodate the entire requested period appear first. Other available rooms remain visible.</p></div>
@@ -3181,17 +3486,12 @@ function ReservationTimerCard({reservation,compact=false}){
   return <div className={`reservation-timer ${phase.toLowerCase()} ${compact?'compact':''}`}><div className="reservation-timer-icon">{phase==='ENDED'?<CheckCircle2/>:phase==='ENDING_SOON'?<AlertTriangle/>:<Clock3/>}</div><div className="reservation-timer-copy"><span className="reservation-timer-label">{phase==='UPCOMING'?'Starts in':phase==='IN_PROGRESS'?'Ends in':phase==='ENDING_SOON'?'Ending in':'Reservation ended'}</span>{phase==='ENDED'?<b className="reservation-timer-ended">Reservation time has ended.</b>:<b className="reservation-timer-value">{formatRemaining(remaining)}</b>}{phase==='ENDING_SOON'&&<span className="reservation-live"><i/> 5 MINUTES OR LESS REMAINING</span>}{phase==='IN_PROGRESS'&&<span className="reservation-live"><i/> IN PROGRESS</span>}</div></div>;
 }
 function ReservationReminderCenter({reservations,user}){
-  const [serverNowMs,setServerNowMs]=useState(null),[syncedAt,setSyncedAt]=useState(null),[tick,setTick]=useState(Date.now()),[noticeQueue,setNoticeQueue]=useState([]);
-  const discoveredKeys=useRef(new Set());
+  const [serverNowMs,setServerNowMs]=useState(null),[syncedAt,setSyncedAt]=useState(null),[tick,setTick]=useState(Date.now()),[notice,setNotice]=useState(null);
   useEffect(()=>{let cancelled=false;const sync=async()=>{try{const data=await api('/api/server-time');if(!cancelled){setServerNowMs(Number(data.serverNowMs));setSyncedAt(Date.now());}}catch{}};sync();const a=setInterval(sync,10000),b=setInterval(()=>setTick(Date.now()),1000);return()=>{cancelled=true;clearInterval(a);clearInterval(b);};},[]);
-
-  // Queue each eligible reminder once per tab. Toast dismissal is presentation
-  // only: it does not mark, delete, or otherwise modify notification history.
   useEffect(()=>{
     if(!user||hasAdminAccess(user.role)||serverNowMs==null)return;
     const now=serverNowMs+(tick-(syncedAt||tick));
     const approved=(reservations||[]).filter(r=>r.status==='APPROVED'&&Number(r.userId)===Number(user.id));
-    const discovered=[];
     for(const r of approved){
       const end=Number(r.endMs); if(!Number.isFinite(end))continue;
       let item=null;
@@ -3199,37 +3499,21 @@ function ReservationReminderCenter({reservations,user}){
       else if(now>=end) item={type:'END_ALARM',title:'Reservation Time Ended',message:`Your reservation for ${r.roomName} at ${r.building} has ended. Please leave the room and allow the next scheduled user to use the facility.`,urgent:true};
       if(!item)continue;
       const key=`orgroom-alarm-${r.dbId}-${item.type}-${end}`;
-      let already=discoveredKeys.current.has(key);
-      try{already=already||sessionStorage.getItem(key)==='1';if(!already)sessionStorage.setItem(key,'1');}catch{}
+      let already=false;
+      try{already=sessionStorage.getItem(key)==='1';if(!already)sessionStorage.setItem(key,'1');}catch{}
       if(already)continue;
-      discoveredKeys.current.add(key);
-      discovered.push({...item,key});
+      setNotice(item);
       if(item.urgent){
         try{if(typeof Notification!=='undefined'&&Notification.permission==='granted')new Notification(item.title,{body:item.message,tag:key});}catch{}
         try{const Ctx=window.AudioContext||window.webkitAudioContext;if(Ctx){const ctx=new Ctx();const osc=ctx.createOscillator(),gain=ctx.createGain();osc.frequency.value=880;gain.gain.value=.055;osc.connect(gain);gain.connect(ctx.destination);osc.start();osc.stop(ctx.currentTime+.22);}}catch{}
       }
-    }
-    if(discovered.length){
-      setNoticeQueue(current=>{
-        const known=new Set(current.map(item=>item.key));
-        return [...current,...discovered.filter(item=>!known.has(item.key))];
-      });
+      break;
     }
   },[reservations,user,serverNowMs,syncedAt,tick]);
-
-  // Each visible toast owns a fresh ten-second timer. Queue advancement creates
-  // a new timer; cleanup prevents an older timer dismissing the next toast.
-  useEffect(()=>{
-    if(!noticeQueue.length)return undefined;
-    const activeKey=noticeQueue[0].key;
-    const timer=setTimeout(()=>setNoticeQueue(current=>current[0]?.key===activeKey?current.slice(1):current),10000);
-    return()=>clearTimeout(timer);
-  },[noticeQueue]);
-
-  const notice=noticeQueue[0];
   if(!notice)return null;
-  return <div className={`reservation-toast ${notice.urgent?'reservation-toast-ended':'reservation-toast-warning'}`} role="alert" aria-live="assertive"><div className="reservation-toast-icon">{notice.urgent?<BellRing/>:<AlertTriangle/>}</div><div className="reservation-toast-copy"><b>{notice.title}</b><span>{notice.message}</span></div><button className="reservation-toast-close" aria-label="Dismiss notification" title="Dismiss" onClick={()=>setNoticeQueue(current=>current[0]?.key===notice.key?current.slice(1):current)}><X/></button></div>;
+  return <div className={`reservation-toast ${notice.urgent?'reservation-toast-ended':'reservation-toast-warning'}`} role="alert" aria-live="assertive"><div className="reservation-toast-icon">{notice.urgent?<BellRing/>:<AlertTriangle/>}</div><div className="reservation-toast-copy"><b>{notice.title}</b><span>{notice.message}</span></div><button className="reservation-toast-close" aria-label="Dismiss notification" title="Dismiss" onClick={()=>setNotice(null)}><X/></button></div>;
 }
+
 /* ============================================================
    MY RESERVATIONS / RESERVATIONS
    ============================================================ */
@@ -3299,6 +3583,8 @@ function Reservations({
             onEdit={onEdit}
             onDelete={onDelete}
             readOnly={isSuperAdmin(user.role)}
+            requestConfirmation={requestConfirmation}
+            onRefresh={onRefresh}
           />
         </div>
       );
@@ -3501,7 +3787,9 @@ function ReservationDetail({
   user,
   onEdit,
   onDelete,
-  readOnly=false
+  readOnly=false,
+  requestConfirmation,
+  onRefresh
 }){
 
   return (
@@ -3614,6 +3902,9 @@ function ReservationDetail({
 
       </div>
 
+      {r.status==='APPROVED' && (Number(r.userId)===Number(user.id) || String(r.userEmail||'').toLowerCase()===String(user.email||'').toLowerCase()) && (
+        <UsageSessionControls reservation={r} requestConfirmation={requestConfirmation} onRefresh={onRefresh}/>
+      )}
 
       {!readOnly && (r.status!=='CANCELLED' && r.status!=='REJECTED') && (hasAdminAccess(user.role)||r.status==='PENDING'||(Number(r.userId)===Number(user.id)&&r.status==='APPROVED')) && (
         <div className="modal-actions">
@@ -3641,6 +3932,79 @@ function ReservationDetail({
   );
 }
 
+
+function formatElapsedUsage(startValue,endValue=null,nowMs=Date.now()){
+  const start=parseApiTimestamp(startValue)?.getTime();
+  const end=endValue?parseApiTimestamp(endValue)?.getTime():nowMs;
+  const total=elapsedUsageSeconds(start,end,nowMs);
+  if(total==null)return '—';
+  const hours=Math.floor(total/3600),minutes=Math.floor((total%3600)/60),seconds=total%60;
+  return `${String(hours).padStart(2,'0')}:${String(minutes).padStart(2,'0')}:${String(seconds).padStart(2,'0')}`;
+}
+
+function UsageElapsedTimer({usage,compact=false}){
+  const [serverNow,setServerNow]=useState(null);
+  const [syncClientAt,setSyncClientAt]=useState(null);
+  const [tick,setTick]=useState(Date.now());
+  useEffect(()=>{
+    if(usage?.status!=='IN_USE'||!usage?.actualStartedAt)return;
+    let stopped=false;
+    const sync=async()=>{try{const result=await api('/api/server-time');if(!stopped){setServerNow(Number(result.serverNowMs));setSyncClientAt(Date.now());}}catch{}};
+    sync();const a=setInterval(sync,15000),b=setInterval(()=>setTick(Date.now()),1000);
+    return()=>{stopped=true;clearInterval(a);clearInterval(b);};
+  },[usage?.status,usage?.actualStartedAt]);
+  if(!usage?.actualStartedAt)return null;
+  const now=usage.actualEndedAt?parseApiTimestamp(usage.actualEndedAt)?.getTime():(serverNow==null||syncClientAt==null?null:serverNow+(tick-syncClientAt));
+  const elapsed=now==null?'Syncing…':formatElapsedUsage(usage.actualStartedAt,usage.actualEndedAt,now);
+  return <span className={compact?'usage-elapsed compact':'usage-elapsed'}><Clock3/> {elapsed}</span>;
+}
+
+function UsageSessionControls({reservation,requestConfirmation,onRefresh}){
+  const [usage,setUsage]=useState(reservation.usage||{status:'NOT_CHECKED'});
+  const [serverNow,setServerNow]=useState(null);
+  const [serverSyncClientAt,setServerSyncClientAt]=useState(null);
+  const [tick,setTick]=useState(Date.now());
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  useEffect(()=>{setUsage(reservation.usage||{status:'NOT_CHECKED'});},[reservation.usage]);
+  useEffect(()=>{
+    let stopped=false;
+    const sync=async()=>{try{const result=await api('/api/server-time');if(!stopped){setServerNow(Number(result.serverNowMs));setServerSyncClientAt(Date.now());}}catch{}};
+    sync();const a=setInterval(sync,15000),b=setInterval(()=>setTick(Date.now()),1000);
+    return()=>{stopped=true;clearInterval(a);clearInterval(b);};
+  },[]);
+  const now=serverNow==null||serverSyncClientAt==null?null:serverNow+(tick-serverSyncClientAt);
+  const inWindow=now!=null&&isWithinApprovedUsageWindow(reservation.startMs,reservation.endMs,now);
+  const start=async()=>{
+    setBusy(true);setError('');
+    try{const result=await api(`/api/reservations/${reservation.dbId}/usage/start`,{method:'POST',body:JSON.stringify({})});setUsage(result);await onRefresh?.();}
+    catch(e){setError(e.message);}
+    finally{setBusy(false);}
+  };
+  const finish=async()=>{
+    setBusy(true);setError('');
+    try{const result=await api(`/api/reservations/${reservation.dbId}/usage/finish`,{method:'POST',body:JSON.stringify({})});setUsage(result);await onRefresh?.();}
+    catch(e){setError(e.message);}
+    finally{setBusy(false);}
+  };
+  const confirmStart=()=>requestConfirmation({title:'Start using this room?',description:'Are you currently using this reserved room? The actual usage timer will begin when the server confirms your start.',confirmLabel:'START USING ROOM',action:start});
+  const confirmFinish=()=>requestConfirmation({title:'Finish using this room?',description:'This records the time you finish using the room and stops the actual usage timer.',confirmLabel:'FINISH USING ROOM',severity:'normal',action:finish});
+  const status=usage?.status||'NOT_CHECKED';
+  return (
+    <section className="usage-session-panel">
+      <div className="usage-session-heading"><div><span className="eyebrow">ACTUAL ROOM USAGE</span><h3>Usage session</h3><p>Your approved reservation time remains unchanged.</p></div><span className={`usage-status-badge ${status.toLowerCase().replaceAll('_','-')}`}>{status==='IN_USE'?'IN USE':status==='COMPLETED'?'COMPLETED':status==='NOT_USED'?'NOT USED':status==='CHECKED_IN'?'LEGACY CHECK-IN':'NOT STARTED'}</span></div>
+      {usage?.actualStartedAt ? <div className="usage-session-times"><div><span>Actual start</span><b>{formatManilaDateTime(usage.actualStartedAt)}</b></div>{usage.actualEndedAt&&<div><span>Actual end</span><b>{formatManilaDateTime(usage.actualEndedAt)}</b></div>}<div><span>{usage.actualEndedAt?'Actual duration':'Elapsed actual usage'}</span><b className="usage-session-duration"><UsageElapsedTimer usage={usage}/></b></div><small>Started by {usage.startMethod==='ADMIN'?'an Admin (assisted)':'you'}. This is a recorded usage time, not physical-presence verification.</small></div>
+      : status==='CHECKED_IN' ? <p className="usage-legacy-note">A historical Admin check-in exists ({usage.checkedAt?formatManilaDateTime(usage.checkedAt):'timestamp unavailable'}). It is preserved as legacy information and is not treated as an actual usage start.</p>
+      : status==='NOT_USED' ? <p className="usage-legacy-note">This reservation was marked as not used by an Admin.</p>
+      : <p className="usage-session-help">The timer has not started. It will begin only after you confirm that you are using the room during the approved reservation period.</p>}
+      {status==='IN_USE'&&<button className="usage-finish-btn" disabled={busy} onClick={confirmFinish}><CheckCircle2/>{busy?'Saving…':'FINISH USING ROOM'}</button>}
+      {status==='NOT_CHECKED'&&inWindow&&<button className="usage-start-btn" disabled={busy} onClick={confirmStart}><DoorOpen/>{busy?'Starting…':'START USING ROOM'}</button>}
+      {status==='NOT_CHECKED'&&serverNow!=null&&!inWindow&&<small className="usage-window-hint">Start Using Room is available only during the approved reservation time: {reservation.timeSlot}.</small>}
+      {status==='NOT_CHECKED'&&serverNow==null&&<small className="usage-window-hint">Checking the server time before enabling room usage…</small>}
+      {error&&<p className="usage-session-error" role="alert">{error}</p>}
+    </section>
+  );
+}
 
 /* ============================================================
    REQUESTS
@@ -4315,7 +4679,7 @@ function RoomUsageCheck({user,requestConfirmation}){
   const buildings=[...new Set(records.map(x=>x.reservation.building).filter(Boolean))].sort();
   const visible=records.filter(r=>{
     const timeline=stateFor(r);
-    const usage=r.usage.status;
+    const usage=r.usage.status==='IN_USE'&&timeline==='COMPLETED'?'NEEDS_REVIEW':r.usage.status;
     const matchesBuilding=building==='ALL'||r.reservation.building===building;
     const matchesFilter=filter==='ALL'||filter===timeline||filter===usage;
     const hay=`${r.reservation.roomName} ${r.reservation.building} ${r.reservation.userName} ${r.reservation.purpose}`.toLowerCase();
@@ -4324,8 +4688,8 @@ function RoomUsageCheck({user,requestConfirmation}){
 
   const summary={
     scheduled:records.filter(r=>stateFor(r)==='NOW').length,
-    checked:records.filter(r=>r.usage.status==='CHECKED_IN').length,
-    unchecked:records.filter(r=>r.usage.status==='NOT_CHECKED').length,
+    checked:records.filter(r=>r.usage.status==='IN_USE').length,
+    unchecked:records.filter(r=>['NOT_CHECKED','CHECKED_IN'].includes(r.usage.status)).length,
     notUsed:records.filter(r=>r.usage.status==='NOT_USED').length
   };
 
@@ -4342,44 +4706,37 @@ function RoomUsageCheck({user,requestConfirmation}){
   };
 
   const saveStatus=async(record,status)=>{
-    const label=status==='CHECKED_IN'?'Checked In':'Not Used';
+    const label=status==='CHECKED_IN'?'Start actual usage (Admin-assisted)':'Not Used';
     const execute=async()=>{
       let note=record.usage.note||'';
-      if(status!=='NOT_CHECKED'){
+      if(status==='NOT_USED'){
         const entered=window.prompt('Optional note:',note);
-        if(entered!==null) note=entered;
+        if(entered===null)return;
+        note=entered;
       }
-      const usage=await api(`/api/room-usage/${record.reservation.dbId}`,{method:'PUT',body:JSON.stringify({status,note})});
+      const usage=status==='CHECKED_IN'
+        ? await api(`/api/room-usage/${record.reservation.dbId}/admin-start`,{method:'POST',body:JSON.stringify({})})
+        : await api(`/api/room-usage/${record.reservation.dbId}`,{method:'PUT',body:JSON.stringify({status:'NOT_USED',note})});
       setRecords(current=>current.map(x=>x.reservation.dbId===record.reservation.dbId?{...x,usage}:x));
     };
-    if(status==='NOT_CHECKED'){
-      await execute();
-      return;
-    }
     requestConfirmation({
-      title:`Mark ${record.reservation.roomName} as “${label}”?`,
-      description:status==='NOT_USED'
-        ?'This will record that the approved room reservation was not used.'
-        :'This will record that the room was checked in and is being used.',
-      confirmLabel:status==='NOT_USED'?'MARK NOT USED':'CHECK IN',
-      severity:status==='NOT_USED'?'danger':'normal',
-      action:execute
+      title:status==='NOT_USED'?'Mark this reservation as Not Used?':'Record Admin-assisted room usage?',
+      description:status==='NOT_USED'?'This records that the approved room reservation was not used.':'This records that an Admin is assisting with the usage start now. The record will identify the Admin as the actor; it is not a user-initiated start.',
+      confirmLabel:status==='NOT_USED'?'MARK NOT USED':'RECORD ADMIN START',
+      severity:status==='NOT_USED'?'danger':'normal',action:execute
     });
   };
-
   const addNote=async(record)=>{
     const note=window.prompt('Usage note:',record.usage.note||'');
     if(note===null) return;
     try{
-      const usage=await api(`/api/room-usage/${record.reservation.dbId}`,{
-        method:'PUT',
-        body:JSON.stringify({status:record.usage.status||'NOT_CHECKED',note})
-      });
+      if(record.usage.status!=='NOT_USED'){window.alert('Notes can currently be added only when marking a reservation Not Used.');return;}
+      const usage=await api(`/api/room-usage/${record.reservation.dbId}`,{method:'PUT',body:JSON.stringify({status:'NOT_USED',note})});
       setRecords(current=>current.map(x=>x.reservation.dbId===record.reservation.dbId?{...x,usage}:x));
     }catch(e){ window.alert(e.message); }
   };
 
-  const usageLabel=(status)=>status==='CHECKED_IN'?'Checked In':status==='NOT_USED'?'Not Used':'Not Checked';
+  const usageLabel=(status)=>status==='IN_USE'?'In Use':status==='NEEDS_REVIEW'?'Needs Review':status==='COMPLETED'?'Completed':status==='CHECKED_IN'?'Legacy Check-In':status==='NOT_USED'?'Not Used':'Not Started';
   const timelineLabel=(state)=>state==='NOW'?'NOW':state==='UPCOMING'?'UPCOMING':'COMPLETED';
 
   return (
@@ -4409,15 +4766,15 @@ function RoomUsageCheck({user,requestConfirmation}){
 
       <section className="room-usage-summary">
         <div className="usage-summary-card now"><span><CalendarCheck2/></span><b>{summary.scheduled}</b><small>Currently Scheduled</small></div>
-        <div className="usage-summary-card checked"><span><CheckCircle2/></span><b>{summary.checked}</b><small>Checked In / In Use</small></div>
-        <div className="usage-summary-card unchecked"><span><Clock3/></span><b>{summary.unchecked}</b><small>Not Yet Checked</small></div>
+        <div className="usage-summary-card checked"><span><CheckCircle2/></span><b>{summary.checked}</b><small>Actual Sessions In Use</small></div>
+        <div className="usage-summary-card unchecked"><span><Clock3/></span><b>{summary.unchecked}</b><small>Not Started / Legacy</small></div>
         <div className="usage-summary-card not-used"><span><XCircle/></span><b>{summary.notUsed}</b><small>Marked Not Used</small></div>
       </section>
 
       <section className="room-usage-toolbar panel" data-guide-target="room-usage-toolbar">
         <div className="usage-search"><Search/><input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Search room, requester, or purpose…"/></div>
         <label><span>Building</span><select value={building} onChange={e=>setBuilding(e.target.value)}><option value="ALL">All Buildings</option>{buildings.map(b=><option key={b} value={b}>{b}</option>)}</select></label>
-        <label><span>Status</span><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="ALL">All</option><option value="NOW">Now</option><option value="UPCOMING">Upcoming</option><option value="CHECKED_IN">Checked In</option><option value="NOT_USED">Not Used</option><option value="NOT_CHECKED">Not Checked</option><option value="COMPLETED">Completed</option></select></label>
+        <label><span>Status</span><select value={filter} onChange={e=>setFilter(e.target.value)}><option value="ALL">All</option><option value="NOW">Now</option><option value="UPCOMING">Upcoming</option><option value="IN_USE">In Use</option><option value="NEEDS_REVIEW">Needs Review</option><option value="COMPLETED">Usage Completed</option><option value="NOT_USED">Not Used</option><option value="NOT_CHECKED">Not Started</option><option value="CHECKED_IN">Legacy Check-In</option></select></label>
       </section>
 
       {!records.length ? (
@@ -4432,6 +4789,7 @@ function RoomUsageCheck({user,requestConfirmation}){
               <div className="room-usage-list">
                 {items.map(record=>{
                   const timeline=stateFor(record);
+                  const usageStatus=record.usage.status==='IN_USE'&&timeline==='COMPLETED'?'NEEDS_REVIEW':record.usage.status;
                   return (
                     <article className={`room-usage-card ${timeline.toLowerCase()}`} key={record.reservation.id}>
                       <div className="usage-card-main">
@@ -4454,15 +4812,19 @@ function RoomUsageCheck({user,requestConfirmation}){
                         <div className="usage-timeline"><span className={`timeline-badge ${timeline.toLowerCase()}`}>{timeline==='NOW'&&<span className="live-dot"/>}{timelineLabel(timeline)}</span><small>{record.reservation.eventType || 'Reservation'}</small></div>
                       </div>
                       <div className="usage-card-check">
-                        <span className={`usage-status-badge ${statusClass(record.usage.status)}`}>{record.usage.status==='CHECKED_IN'?<CheckCircle2/>:record.usage.status==='NOT_USED'?<XCircle/>:<Clock3/>}{usageLabel(record.usage.status)}</span>
-                        {record.usage.checkedAt && <small>Checked at {formatManilaTime(record.usage.checkedAt)}</small>}
-                        {record.usage.checkedBy && <small>by {record.usage.checkedBy}</small>}
+                        <span className={`usage-status-badge ${statusClass(usageStatus)}`}>{['IN_USE','COMPLETED'].includes(record.usage.status)?<CheckCircle2/>:record.usage.status==='NOT_USED'?<XCircle/>:<Clock3/>}{usageLabel(usageStatus)}</span>
+                        {record.usage.actualStartedAt && <small>Actual start: {formatManilaDateTime(record.usage.actualStartedAt)}</small>}
+                        {record.usage.actualEndedAt && <small>Actual end: {formatManilaDateTime(record.usage.actualEndedAt)}</small>}
+                        {record.usage.actualStartedAt && <small>{record.usage.status==='IN_USE'?'Elapsed actual usage: ':'Actual duration: '}<UsageElapsedTimer usage={record.usage} compact/></small>}
+                        {record.usage.startedBy && <small>Started by {record.usage.startedBy}{record.usage.startMethod==='ADMIN'?' (Admin-assisted)':' (reservation owner)'}</small>}
+                        {record.usage.checkedBy && <small>Recorded / verified by {record.usage.checkedBy}</small>}
+                        {record.usage.endedBy && <small>Finished by {record.usage.endedBy}</small>}
+                        {!record.usage.actualStartedAt && record.usage.checkedAt && <small>{record.usage.status==='NOT_USED'?'Marked not used at':'Legacy check recorded:'} {formatManilaDateTime(record.usage.checkedAt)}</small>}
                         {record.usage.note && <p>{record.usage.note}</p>}
                         <div className="usage-actions">
-                          <button className="usage-check-btn" onClick={()=>saveStatus(record,'CHECKED_IN')}><Check/> Check In</button>
-                          <button className="usage-not-used-btn" onClick={()=>saveStatus(record,'NOT_USED')}><X/> Not Used</button>
-                          <button className="usage-note-btn" onClick={()=>addNote(record)}>Add note</button>
-                          {record.usage.status!=='NOT_CHECKED' && <button className="usage-change-btn" onClick={()=>saveStatus(record,'NOT_CHECKED')}>Change Status</button>}
+                          {record.usage.status==='NOT_CHECKED' && <button className="usage-check-btn" onClick={()=>saveStatus(record,'CHECKED_IN')}><Check/> Admin-assisted Start</button>}
+                          {record.usage.status==='NOT_CHECKED' && <button className="usage-not-used-btn" onClick={()=>saveStatus(record,'NOT_USED')}><X/> Not Used</button>}
+                          {record.usage.status==='NOT_USED' && <button className="usage-note-btn" onClick={()=>addNote(record)}>Edit note</button>}
                         </div>
                       </div>
                     </article>
@@ -4721,12 +5083,6 @@ export default function App(){
   const [startupMinimumElapsed,setStartupMinimumElapsed]=useState(false);
   const [loginTransition,setLoginTransition]=useState(false);
   const [logoutTransition,setLogoutTransition]=useState(false);
-  const [sessionWarningSeconds,setSessionWarningSeconds]=useState(null);
-  const [sessionStayBusy,setSessionStayBusy]=useState(false);
-  const [sessionStayError,setSessionStayError]=useState('');
-  const [sessionExpiredNotice,setSessionExpiredNotice]=useState(()=>{try{return localStorage.getItem(SESSION_EXPIRED_KEY)||'';}catch{return '';}});
-  const sessionLogoutInProgress=useRef(false);
-  const sessionStayBusyRef=useRef(false);
   const [tab,setTab]=useState('home');
   const [rooms,setRooms]=useState([]);
   const [reservations,setReservations]=useState([]);
@@ -4839,8 +5195,8 @@ export default function App(){
       let token='';
       try{token=localStorage.getItem('orgroom-session')||'';}catch{}
       if(!token){if(!cancelled)setAuthChecked(true);return;}
-      try{const data=await api('/api/auth/me');try{if(data.lastActivityAt)localStorage.setItem(SESSION_ACTIVITY_KEY,String(new Date(data.lastActivityAt).getTime()));if(data.sessionExpiresAt)localStorage.setItem(SESSION_EXPIRES_KEY,String(new Date(data.sessionExpiresAt).getTime()));localStorage.removeItem(SESSION_EXPIRED_KEY);}catch{}if(!cancelled)setUser(data.user||null);}
-      catch{try{localStorage.removeItem('orgroom-session');localStorage.removeItem(SESSION_ACTIVITY_KEY);localStorage.removeItem(SESSION_EXPIRES_KEY);}catch{}if(!cancelled){setSessionExpiredNotice('Your RÉROOM session expired or is no longer valid. Please sign in again.');setUser(null);}}
+      try{const data=await api('/api/auth/me');if(!cancelled)setUser(data.user||null);}
+      catch{try{localStorage.removeItem('orgroom-session');}catch{}if(!cancelled)setUser(null);}
       finally{if(!cancelled)setAuthChecked(true);}
     };
     restore();
@@ -5069,7 +5425,7 @@ export default function App(){
             const {value,done}=await reader.read(); if(done) break;
             buffer += decoder.decode(value,{stream:true});
             const frames=buffer.split('\n\n'); buffer=frames.pop()||'';
-            for (const frame of frames) if (frame.includes('event: system-change')) { const eventId=(frame.match(/^id:\s*(.+)$/m)||[])[1]?.trim(); if(eventId && processedEventIds.has(eventId)) continue; if(eventId){processedEventIds.add(eventId);if(processedEventIds.size>200)processedEventIds.clear();} load({silent:true}); loadNotifications(); }
+            for (const frame of frames) if (frame.includes('event: system-change')) { const eventId=(frame.match(/^id:\s*(.+)$/m)||[])[1]?.trim(); if(eventId && processedEventIds.has(eventId)) continue; if(eventId){processedEventIds.add(eventId);if(processedEventIds.size>200)processedEventIds.clear();} const dataLine=(frame.match(/^data:\s*(.+)$/m)||[])[1];if(dataLine){try{window.dispatchEvent(new CustomEvent('reroom-system-change',{detail:JSON.parse(dataLine)}));}catch{}} load({silent:true}); loadNotifications(); }
           }
         } catch (error) { if (cancelled || error?.name==='AbortError') break; }
         if (!cancelled) await new Promise(resolve=>window.setTimeout(resolve,2500));
@@ -5284,119 +5640,19 @@ export default function App(){
     setTab('search-results');
   };
 
-  useEffect(()=>{
-    if(!user)return;
-    let disposed=false;
-    let lastActivityWrite=0;
-    let lastActivitySignal=0;
-    let channel=null;
-    const readNumber=(key,fallback=0)=>{try{const value=Number(localStorage.getItem(key));return Number.isFinite(value)&&value>0?value:fallback;}catch{return fallback;}};
-    const initial=readNumber(SESSION_ACTIVITY_KEY,Date.now());
-    let lastActivity=Math.max(initial,Date.now()-SESSION_IDLE_TIMEOUT_MS);
-    try{localStorage.setItem(SESSION_ACTIVITY_KEY,String(lastActivity));}catch{}
-    const expireFromOtherTab=()=>{if(disposed)return;let notice='';try{notice=localStorage.getItem(SESSION_EXPIRED_KEY)||'';}catch{}if(notice)setSessionExpiredNotice(notice);finishExpiredSession({notifyServer:false,reason:'REMOTE_LOGOUT',showNotice:Boolean(notice)});};
-    try{if('BroadcastChannel' in window){channel=new BroadcastChannel('reroom-auth-session');channel.onmessage=event=>{if(event.data?.type==='logout')expireFromOtherTab();if(event.data?.type==='activity'&&Number(event.data.at)>lastActivity){lastActivity=Number(event.data.at);}};}}catch{}
-    const onStorage=event=>{
-      if(event.key==='orgroom-session'&&!event.newValue){expireFromOtherTab();return;}
-      if(event.key===SESSION_EXPIRED_KEY&&event.newValue){setSessionExpiredNotice(event.newValue);expireFromOtherTab();return;}
-      if(event.key===SESSION_ACTIVITY_KEY&&event.newValue){const next=Number(event.newValue);if(Number.isFinite(next)&&next>lastActivity)lastActivity=next;}
-    };
-    const onSessionEnded=()=>expireFromOtherTab();
-    const onUnauthorized=()=>finishExpiredSession({notifyServer:false});
-    window.addEventListener('storage',onStorage);
-    window.addEventListener('reroom-session-ended',onSessionEnded);
-    window.addEventListener('reroom-auth-unauthorized',onUnauthorized);
-    const recordActivity=()=>{
-      if(disposed||sessionLogoutInProgress.current||document.querySelector('.session-timeout-backdrop'))return;
-      const now=Date.now();
-      const previousActivity=lastActivity;
-      lastActivity=now;
-      if(now-lastActivityWrite>=750){lastActivityWrite=now;try{localStorage.setItem(SESSION_ACTIVITY_KEY,String(now));}catch{}try{channel?.postMessage({type:'activity',at:now});}catch{}}
-      if(now-previousActivity>2000 || now-lastActivitySignal>=10000){
-        lastActivitySignal=now;
-        api('/api/auth/activity',{method:'POST'}).catch(error=>{if(error.status===401)finishExpiredSession({notifyServer:false});});
-      }
-    };
-    const eventOptions={passive:true,capture:true};
-    const activityEvents=['pointerdown','keydown','input','change','submit','wheel','touchstart','touchmove'];
-    activityEvents.forEach(name=>window.addEventListener(name,recordActivity,eventOptions));
-    const tick=()=>{
-      if(disposed||sessionLogoutInProgress.current||sessionStayBusyRef.current)return;
-      const shared=readNumber(SESSION_ACTIVITY_KEY,lastActivity);
-      if(shared>lastActivity)lastActivity=shared;
-      const now=Date.now();
-      const absoluteExpiry=readNumber(SESSION_EXPIRES_KEY,0);
-      if(absoluteExpiry&&now>=absoluteExpiry){finishExpiredSession({notifyServer:true,reason:'ABSOLUTE_SESSION_EXPIRY'});return;}
-      const elapsed=Math.max(0,now-lastActivity);
-      const remaining=SESSION_IDLE_TIMEOUT_MS-elapsed;
-      if(remaining<=0){finishExpiredSession({notifyServer:true});return;}
-      if(elapsed>=SESSION_WARNING_MS){setSessionWarningSeconds(Math.max(1,Math.ceil(remaining/1000)));}
-      else setSessionWarningSeconds(null);
-    };
-    const timer=window.setInterval(tick,500);
-    tick();
-    return()=>{disposed=true;window.clearInterval(timer);activityEvents.forEach(name=>window.removeEventListener(name,recordActivity,eventOptions));window.removeEventListener('storage',onStorage);window.removeEventListener('reroom-session-ended',onSessionEnded);window.removeEventListener('reroom-auth-unauthorized',onUnauthorized);try{channel?.close();}catch{}};
-  },[user]);
-
-  const handleLoginSuccess=(authenticatedUser,expiresInSeconds=12*60*60)=>{
+  const handleLoginSuccess=authenticatedUser=>{
     // Auth calls this only after the existing login / verification API succeeds.
-    const now=Date.now();
-    try{localStorage.setItem(SESSION_ACTIVITY_KEY,String(now));localStorage.setItem(SESSION_EXPIRES_KEY,String(now+Number(expiresInSeconds||12*60*60)*1000));localStorage.removeItem(SESSION_EXPIRED_KEY);}catch{}
-    setSessionExpiredNotice('');
-    setSessionWarningSeconds(null);
-    sessionLogoutInProgress.current=false;
     setLoginTransition(true);
     setStartupStatus('loading');
     setUser(authenticatedUser);
     window.setTimeout(()=>setLoginTransition(false),2000);
   };
 
-  const finishExpiredSession=async({notifyServer=true,reason='INACTIVITY_TIMEOUT',showNotice=true}={})=>{
-    if(sessionLogoutInProgress.current)return;
-    sessionLogoutInProgress.current=true;
-    const message=reason==='INACTIVITY_TIMEOUT'?'Your RÉROOM session expired due to inactivity. Please sign in again.':'Your RÉROOM session has expired. Please sign in again.';
-    if(notifyServer){try{await api('/api/auth/logout',{method:'POST',body:JSON.stringify({reason})});}catch{}}
-    try{localStorage.removeItem('orgroom-session');localStorage.removeItem(SESSION_ACTIVITY_KEY);localStorage.removeItem(SESSION_EXPIRES_KEY);if(showNotice)localStorage.setItem(SESSION_EXPIRED_KEY,message);else localStorage.removeItem(SESSION_EXPIRED_KEY);}catch{}
-    try{window.dispatchEvent(new CustomEvent('reroom-session-ended',{detail:{message}}));}catch{}
-    setSessionExpiredNotice(showNotice?message:'');
-    setSessionWarningSeconds(null);
-    setOnboardingTour(null);
-    setGuideLibraryOpen(false);
-    setPendingManualGuide(null);
-    setUser(null);
-    setTab('home');
-    setLogoutTransition(false);
-    setConfirmation(null);
-    navigationHistory.current.initialized=false;
-    navigationHistory.current.lastTab='home';
-    try{window.history.replaceState(null,document.title,`${window.location.pathname}${window.location.search}`);}catch{}
-  };
-
-  const confirmStayLoggedIn=async()=>{
-    if(sessionStayBusy)return;
-    setSessionStayBusy(true);
-    sessionStayBusyRef.current=true;
-    setSessionStayError('');
-    try{
-      const result=await api('/api/auth/activity',{method:'POST'});
-      const now=Date.now();
-      try{localStorage.setItem(SESSION_ACTIVITY_KEY,String(now));if(result.sessionExpiresAt)localStorage.setItem(SESSION_EXPIRES_KEY,String(new Date(result.sessionExpiresAt).getTime()));}catch{}
-      setSessionWarningSeconds(null);
-      return true;
-    }catch(error){
-      if(error.status===401){await finishExpiredSession({notifyServer:false});return false;}
-      setSessionStayError('We could not verify your session. Check your connection and try again.');
-      return false;
-    }finally{sessionStayBusyRef.current=false;setSessionStayBusy(false);}
-  };
-
   const performLogout=async()=>{
     // Do not show the logout transition or clear client state until the server
     // confirms that the current session token has been invalidated.
     await api('/api/auth/logout',{method:'POST'});
-    try{localStorage.removeItem('orgroom-session');localStorage.removeItem(SESSION_ACTIVITY_KEY);localStorage.removeItem(SESSION_EXPIRES_KEY);}catch{}
-    try{const channel=new BroadcastChannel('reroom-auth-session');channel.postMessage({type:'logout'});channel.close();}catch{}
-    setSessionWarningSeconds(null);
+    try{localStorage.removeItem('orgroom-session');}catch{}
     setLogoutTransition(true);
     setOnboardingTour(null);
     setGuideLibraryOpen(false);
@@ -5433,7 +5689,6 @@ export default function App(){
     return (
       <Auth
         onLogin={handleLoginSuccess}
-        notice={sessionExpiredNotice}
       />
     );
   }
@@ -5555,6 +5810,7 @@ export default function App(){
         onEdit={setEditing}
         onDelete={remove}
         onRefresh={load}
+        requestConfirmation={requestConfirmation}
         focusId={focusReservationId}
         initialSearch={reservationsSearchQuery}
       />
@@ -5771,21 +6027,6 @@ export default function App(){
       />}
 
     </div>
-      {sessionWarningSeconds!==null && user && (
-        <div className={`session-timeout-backdrop ${theme==='dark'?'dark-mode':''}`} role="presentation">
-          <section className="session-timeout-dialog" role="alertdialog" aria-modal="true" aria-labelledby="session-timeout-title" aria-describedby="session-timeout-description">
-            <div className="session-timeout-icon"><Clock3/></div>
-            <span className="eyebrow">SECURITY NOTICE</span>
-            <h2 id="session-timeout-title">Your session is about to expire</h2>
-            <p id="session-timeout-description">Your session will expire in {sessionWarningSeconds>=60?`${Math.ceil(sessionWarningSeconds/60)} minute${Math.ceil(sessionWarningSeconds/60)===1?'':'s'}`:'less than a minute'} due to inactivity. Stay logged in to continue working in RÉROOM.</p>
-            <div className="session-timeout-countdown" aria-live="off"><strong>{String(Math.floor(sessionWarningSeconds/60)).padStart(2,'0')}:{String(sessionWarningSeconds%60).padStart(2,'0')}</strong><span>remaining</span></div>
-            <p className="session-timeout-unsaved">For your protection, you will be signed out automatically. Any unsaved changes may be lost.</p>
-            {sessionStayError&&<p className="session-timeout-error" role="alert">{sessionStayError}</p>}
-            <button type="button" className="session-timeout-stay" disabled={sessionStayBusy} onClick={confirmStayLoggedIn}>{sessionStayBusy?'Verifying session…':'Stay Logged In'}</button>
-          </section>
-        </div>
-      )}
-
       <ConfirmationDialog
         open={Boolean(confirmation)}
         title={confirmation?.title||''}
