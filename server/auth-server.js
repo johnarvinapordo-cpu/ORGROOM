@@ -2497,6 +2497,20 @@ function publicTeacherSchedule(item) {
   return publicItem;
 }
 
+// Older timetable rows may predate instructor_user_id. In that case, use an
+// exact normalized instructor/account-name match as a legacy ownership fallback.
+function isOwnedWeeklyScheduleRecord(schedule, actor) {
+  if (!schedule || !actor) return false;
+  if (schedule.instructor_user_id != null) {
+    return Number(schedule.instructor_user_id) === Number(actor.id);
+  }
+  return Boolean(
+    String(actor.role || '').toUpperCase() === 'TEACHER' &&
+    normalizeInstructorName(schedule.instructor) &&
+    normalizeInstructorName(schedule.instructor) === normalizeInstructorName(actor.name)
+  );
+}
+
 function publicPersonTimeline(timeline) {
   return {
     ...timeline,
@@ -2574,7 +2588,9 @@ app.get('/api/calendar/schedules', async (req, res) => {
     const weeklyRows = await loadWeeklyCalendarRows(startDate, endDate);
     const weeklySchedules = expandWeeklyScheduleRows(weeklyRows, startDate, endDate).map(item => ({
       ...item,
-      isOwn: Number(item.instructorUserId) === Number(actor.id),
+      isOwn: item.instructorUserId != null
+        ? Number(item.instructorUserId) === Number(actor.id)
+        : isOwnedWeeklyScheduleRecord({ instructor_user_id: null, instructor: item.teacherName }, actor),
       timeStatus: classifyScheduleTimeStatus({ date: item.date, startMinutes: item.startMinutes, endMinutes: item.endMinutes, today, nowMinutes })
     }));
     const reservationSchedules = rows.map(row => {
@@ -2702,12 +2718,12 @@ app.delete('/api/reservations/:id/personal-note', async (req, res) => {
 
 async function getOwnedWeeklyScheduleForNote(actor, scheduleId) {
   const rows = await dbQuery(
-    'SELECT id,instructor_user_id,day_of_week,term_start,term_end FROM weekly_room_schedules WHERE id=? AND is_active=1 LIMIT 1',
+    'SELECT id,instructor_user_id,instructor,day_of_week,term_start,term_end FROM weekly_room_schedules WHERE id=? AND is_active=1 LIMIT 1',
     [scheduleId]
   );
   const schedule = rows[0];
   if (!schedule) return { error: { status: 404, message: 'Weekly schedule not found.' } };
-  if (Number(schedule.instructor_user_id) !== Number(actor.id)) {
+  if (!isOwnedWeeklyScheduleRecord(schedule, actor)) {
     return { error: { status: 403, message: 'Only the assigned schedule owner can access this personal note.' } };
   }
   return { schedule };
