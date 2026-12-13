@@ -11,7 +11,7 @@ import { intervalsOverlap, sameRoomSameDate, validateAttendeeCapacity } from '..
 import { canCreateAccount, canManageAccount, canReviewReservation, isSystemAutoApprovedReservation } from '../shared/role-permissions.js';
 import { buildRoomAvailabilitySegments } from '../shared/availability-segments.js';
 import { canViewPersonFinderHistory } from '../shared/person-finder.js';
-import { classifyPersonScheduleWindow, dateAddDaysISO, dedupeInstructorRows, expandWeeklyScheduleRows, normalizeInstructorName } from '../shared/teacher-schedules.js';
+import { classifyPersonScheduleWindow, dateAddDaysISO, dedupeInstructorRows, expandWeeklyScheduleRows, formatMinuteClock, normalizeInstructorName } from '../shared/teacher-schedules.js';
 import { isWithinApprovedUsageWindow } from '../shared/room-usage.js';
 import { classifyScheduleTimeStatus } from '../shared/campus-calendar.js';
 import {
