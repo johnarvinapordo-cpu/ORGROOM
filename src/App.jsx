@@ -3542,6 +3542,7 @@ function Reservations({
   onEdit,
   onDelete,
   onRefresh,
+  requestConfirmation,
   focusId=null,
   initialSearch=''
 }){
