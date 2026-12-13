@@ -3474,16 +3474,32 @@ function Calendar({
 /* ============================================================
    RESERVATION REMINDER / TIMER
    ============================================================ */
+function UsageRemainingCountdown({endMs,compact=false}){
+  const [serverNow,setServerNow]=useState(null);
+  const [syncClientAt,setSyncClientAt]=useState(null);
+  const [tick,setTick]=useState(Date.now());
+  useEffect(()=>{
+    let stopped=false;
+    const sync=async()=>{try{const result=await api('/api/server-time');if(!stopped){setServerNow(Number(result.serverNowMs));setSyncClientAt(Date.now());}}catch{}};
+    sync();const a=setInterval(sync,15000),b=setInterval(()=>setTick(Date.now()),1000);
+    return()=>{stopped=true;clearInterval(a);clearInterval(b);};
+  },[]);
+  const now=serverNow==null||syncClientAt==null?null:serverNow+(tick-syncClientAt);
+  const remaining=now==null?'Syncing…':(()=>{const seconds=Math.max(0,Math.floor((Number(endMs)-now)/1000));const h=Math.floor(seconds/3600),m=Math.floor((seconds%3600)/60),s=seconds%60;return `${String(h).padStart(2,'0')}:${String(m).padStart(2,'0')}:${String(s).padStart(2,'0')}`;})();
+  return <span className={compact?'usage-elapsed compact':'usage-elapsed'}><Clock3/> {remaining}</span>;
+}
 function ReservationTimerCard({reservation,compact=false}){
-  // Scheduled reservation time is not proof that the room is being used.
-  // Show an elapsed timer only after the backend records an actual usage start.
-  const usage=reservation?.usage;
-  if(String(usage?.status||'').toUpperCase()!=='IN_USE'||!usage?.actualStartedAt)return null;
-  return <div className={`reservation-timer in_progress actual-usage ${compact?'compact':''}`} aria-label="Actual room usage timer">
+  // Keep the timer card visible, but never count down before explicit room-use start.
+  const usage=reservation?.usage||{};
+  const status=String(usage.status||'NOT_CHECKED').toUpperCase();
+  const inUse=status==='IN_USE'&&Boolean(usage.actualStartedAt);
+  const completed=['COMPLETED','NOT_USED'].includes(status);
+  const label=inUse?'Actual usage · In use':completed?'Actual usage · Ended':'Room usage timer';
+  return <div className={`reservation-timer ${inUse?'in_progress actual-usage':'not_started'} ${compact?'compact':''}`} aria-label="Actual room usage timer">
     <div className="reservation-timer-icon"><Clock3/></div>
     <div className="reservation-timer-copy">
-      <span className="reservation-timer-label">Actual usage · In use</span>
-      <b className="reservation-timer-value"><UsageElapsedTimer usage={usage} compact/></b>
+      <span className="reservation-timer-label">{label}</span>
+      <b className="reservation-timer-value">{inUse?<UsageRemainingCountdown endMs={reservation?.endMs} compact/>:completed?'Stopped':'Starts when room use begins'}</b>
     </div>
   </div>;
 }
