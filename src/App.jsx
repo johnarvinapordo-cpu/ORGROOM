@@ -1058,11 +1058,14 @@ function PersonFinder({user,initialSearch=''}){
       {!loading&&query.trim().length>=2&&people.length===0&&!error&&<div className="pf-search-hint">No matching active account or weekly Teacher timetable found.</div>}
       {people.length>0&&<div className="pf-people-results">{people.map(person=>{
         const current=person.currentScheduledLocations||[];
-        const currentLabel=current.length>1?'Multiple scheduled locations now':current.length?`${current[0].roomName} · ${current[0].building||'Building not specified'}`:'';
+        const currentSummary=current.length>1?'Multiple active scheduled locations':current.length?`${current[0].roomName||'Room not specified'} · ${current[0].building||'Building not specified'}`:'No current scheduled location';
+        const currentTimes=current.map(item=>`${item.startTime||'Time not specified'} – ${item.endTime||'Time not specified'}`).filter(Boolean);
+        const currentDates=[...new Set(current.map(item=>item.date).filter(Boolean))];
         return <button key={person.id} className={`pf-person-result ${selected?.id===person.id?'active':''}`} onClick={()=>loadPerson(person)}>
           <span className="pf-person-avatar">{initials(person.name)}</span>
           <span className="pf-person-copy"><b>{person.name}</b><small>{person.scheduleOnly?'Weekly timetable only · No RÉROOM account':`${displayRole(person.role)} · Existing RÉROOM account`}</small>
-            {currentLabel&&<em><MapPin size={13}/>{currentLabel}</em>}
+            <em className={current.length?'pf-person-current-active':'pf-person-current-empty'}><MapPin size={13}/><span>{currentSummary}</span></em>
+            {current.length>0&&<small className="pf-person-current-time"><Clock3 size={12}/>{currentDates.length?`${currentDates.join(', ')} · `:''}{currentTimes.join(' / ')}</small>}
           </span><ChevronRight size={18}/>
         </button>;
       })}</div>}
