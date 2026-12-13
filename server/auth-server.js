@@ -3684,6 +3684,54 @@ async function processReservationReminders(){
 }
 
 
+
+// Automatically open and close usage sessions from approved reservation times.
+// Scheduled timestamps are stored as UTC DATETIME values; legacy/manual records are preserved.
+let automaticRoomUsageJobRunning = false;
+async function processAutomaticRoomUsageSessions(){
+  if(automaticRoomUsageJobRunning) return;
+  automaticRoomUsageJobRunning = true;
+  try{
+    const today = manilaTodayISO();
+    const reservations = await dbQuery(`SELECT * FROM reservations
+      WHERE status='APPROVED' AND reservation_date BETWEEN DATE_SUB(?,INTERVAL 1 DAY) AND DATE_ADD(?,INTERVAL 1 DAY)
+      ORDER BY reservation_date,time_slot,id`,[today,today]);
+    const now = Date.now();
+    for(const reservation of reservations){
+      const [startMs,endMs] = reservationTimeRange(reservation.reservation_date,reservation.time_slot);
+      if(!Number.isFinite(startMs)||!Number.isFinite(endMs)||endMs<=startMs||now<startMs) continue;
+      await dbTransaction(async connection=>{
+        const query=queryForConnection(connection);
+        const locked=(await query(`SELECT * FROM reservations WHERE id=? AND status='APPROVED' FOR UPDATE`,[reservation.id]))[0];
+        if(!locked) return;
+        const existing=(await query('SELECT * FROM room_usage_checks WHERE reservation_id=? FOR UPDATE',[reservation.id]))[0];
+        const utcStart = new Date(startMs).toISOString().slice(0,19).replace('T',' ');
+        const utcEnd = new Date(endMs).toISOString().slice(0,19).replace('T',' ');
+        if(!existing){
+          if(now>=endMs){
+            await query(`INSERT INTO room_usage_checks (reservation_id,usage_status,checked_at,actual_started_at,actual_ended_at,start_method,note)
+              VALUES (?,'COMPLETED',?,?,?,'SYSTEM','Automatically recorded from the approved reservation schedule.')`,[reservation.id,utcStart,utcStart,utcEnd]);
+            await writeAuditEvent({actor:null,action:'ROOM_USAGE_AUTO_COMPLETED',entityType:'RESERVATION',entityId:reservation.id,newValues:{usageStatus:'COMPLETED',actualStartedAt:utcStart,actualEndedAt:utcEnd,startMethod:'SYSTEM'}},query);
+          }else{
+            await query(`INSERT INTO room_usage_checks (reservation_id,usage_status,checked_at,actual_started_at,start_method,note)
+              VALUES (?,'IN_USE',?,?, 'SYSTEM','Automatically started at the approved reservation start time.')`,[reservation.id,utcStart,utcStart]);
+            await writeAuditEvent({actor:null,action:'ROOM_USAGE_AUTO_STARTED',entityType:'RESERVATION',entityId:reservation.id,newValues:{usageStatus:'IN_USE',actualStartedAt:utcStart,startMethod:'SYSTEM'}},query);
+          }
+          return;
+        }
+        // Do not overwrite manual early stops, NOT_USED decisions, or legacy check-ins.
+        if(existing.usage_status==='IN_USE' && existing.actual_started_at && now>=endMs){
+          await query(`UPDATE room_usage_checks SET usage_status='COMPLETED',actual_ended_at=?,ended_by_user_id=NULL,
+            note=CASE WHEN COALESCE(note,'')='' THEN 'Automatically stopped at the approved reservation end time.' ELSE note END
+            WHERE reservation_id=? AND usage_status='IN_USE' AND actual_ended_at IS NULL`,[utcEnd,reservation.id]);
+          await writeAuditEvent({actor:null,action:'ROOM_USAGE_AUTO_STOPPED',entityType:'RESERVATION',entityId:reservation.id,previousValues:{usageStatus:'IN_USE'},newValues:{usageStatus:'COMPLETED',actualEndedAt:utcEnd,stopMethod:'SYSTEM'}},query);
+        }
+      });
+    }
+  }catch(e){console.error(`RÉROOM automatic room usage job failed: ${e.message||e}`);}
+  finally{automaticRoomUsageJobRunning=false;}
+}
+
 async function loadUsageCheck(reservationId, query = dbQuery) {
   const rows = await query(`SELECT u.*,cu.name AS checked_by_name,cu.email AS checked_by_email,
       su.name AS started_by_name,su.email AS started_by_email,
@@ -4007,8 +4055,10 @@ if (!emailGatewayUrl || !emailGatewayKey) return;
 await ensureDatabase();
 await refreshRuntimeSystemSettings();
 setInterval(processReservationReminders,30000);
+setInterval(processAutomaticRoomUsageSessions,10000);
 setInterval(retryFailedNotificationEmails,60000);
 processReservationReminders();
+processAutomaticRoomUsageSessions();
 retryFailedNotificationEmails();
 if (emailGatewayUrl && emailGatewayKey) {
   console.log('RÉROOM email gateway is configured.');

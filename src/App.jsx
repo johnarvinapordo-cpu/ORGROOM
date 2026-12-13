@@ -3489,7 +3489,7 @@ function UsageRemainingCountdown({endMs,compact=false}){
   return <span className={compact?'usage-elapsed compact':'usage-elapsed'}><Clock3/> {remaining}</span>;
 }
 function ReservationTimerCard({reservation,compact=false}){
-  // Keep the timer card visible, but never count down before explicit room-use start.
+  // Countdown is driven by the automatically created usage session at reservation start.
   const usage=reservation?.usage||{};
   const status=String(usage.status||'NOT_CHECKED').toUpperCase();
   const inUse=status==='IN_USE'&&Boolean(usage.actualStartedAt);
@@ -3994,32 +3994,23 @@ function UsageSessionControls({reservation,requestConfirmation,onRefresh}){
   },[]);
   const now=serverNow==null||serverSyncClientAt==null?null:serverNow+(tick-serverSyncClientAt);
   const inWindow=now!=null&&isWithinApprovedUsageWindow(reservation.startMs,reservation.endMs,now);
-  const start=async()=>{
-    setBusy(true);setError('');
-    try{const result=await api(`/api/reservations/${reservation.dbId}/usage/start`,{method:'POST',body:JSON.stringify({})});setUsage(result);await onRefresh?.();}
-    catch(e){setError(e.message);}
-    finally{setBusy(false);}
-  };
   const finish=async()=>{
     setBusy(true);setError('');
     try{const result=await api(`/api/reservations/${reservation.dbId}/usage/finish`,{method:'POST',body:JSON.stringify({})});setUsage(result);await onRefresh?.();}
     catch(e){setError(e.message);}
     finally{setBusy(false);}
   };
-  const confirmStart=()=>requestConfirmation({title:'Start using this room?',description:'Are you currently using this reserved room? The actual usage timer will begin when the server confirms your start.',confirmLabel:'START USING ROOM',action:start});
   const confirmFinish=()=>requestConfirmation({title:'Finish using this room?',description:'This records the time you finish using the room and stops the actual usage timer.',confirmLabel:'FINISH USING ROOM',severity:'normal',action:finish});
   const status=usage?.status||'NOT_CHECKED';
   return (
     <section className="usage-session-panel">
       <div className="usage-session-heading"><div><span className="eyebrow">ACTUAL ROOM USAGE</span><h3>Usage session</h3><p>Your approved reservation time remains unchanged.</p></div><span className={`usage-status-badge ${status.toLowerCase().replaceAll('_','-')}`}>{status==='IN_USE'?'IN USE':status==='COMPLETED'?'COMPLETED':status==='NOT_USED'?'NOT USED':status==='CHECKED_IN'?'LEGACY CHECK-IN':'NOT STARTED'}</span></div>
-      {usage?.actualStartedAt ? <div className="usage-session-times"><div><span>Actual start</span><b>{formatManilaDateTime(usage.actualStartedAt)}</b></div>{usage.actualEndedAt&&<div><span>Actual end</span><b>{formatManilaDateTime(usage.actualEndedAt)}</b></div>}<div><span>{usage.actualEndedAt?'Actual duration':'Elapsed actual usage'}</span><b className="usage-session-duration"><UsageElapsedTimer usage={usage}/></b></div><small>Started by {usage.startMethod==='ADMIN'?'an Admin (assisted)':'you'}. This is a recorded usage time, not physical-presence verification.</small></div>
+      {usage?.actualStartedAt ? <div className="usage-session-times"><div><span>Actual start</span><b>{formatManilaDateTime(usage.actualStartedAt)}</b></div>{usage.actualEndedAt&&<div><span>Actual end</span><b>{formatManilaDateTime(usage.actualEndedAt)}</b></div>}<div><span>{usage.actualEndedAt?'Actual duration':'Elapsed actual usage'}</span><b className="usage-session-duration"><UsageElapsedTimer usage={usage}/></b></div><small>Started {usage.startMethod==='SYSTEM'?'automatically from the approved schedule':usage.startMethod==='ADMIN'?'by an Admin (assisted)':'by you'}. This is a recorded usage time, not physical-presence verification.</small></div>
       : status==='CHECKED_IN' ? <p className="usage-legacy-note">A historical Admin check-in exists ({usage.checkedAt?formatManilaDateTime(usage.checkedAt):'timestamp unavailable'}). It is preserved as legacy information and is not treated as an actual usage start.</p>
       : status==='NOT_USED' ? <p className="usage-legacy-note">This reservation was marked as not used by an Admin.</p>
-      : <p className="usage-session-help">The timer has not started. It will begin only after you confirm that you are using the room during the approved reservation period.</p>}
+      : <p className="usage-session-help">The timer starts automatically at the approved reservation start time and stops at its scheduled end time. You can finish early using the button below.</p>}
       {status==='IN_USE'&&<button className="usage-finish-btn" disabled={busy} onClick={confirmFinish}><CheckCircle2/>{busy?'Saving…':'FINISH USING ROOM'}</button>}
-      {status==='NOT_CHECKED'&&inWindow&&<button className="usage-start-btn" disabled={busy} onClick={confirmStart}><DoorOpen/>{busy?'Starting…':'START USING ROOM'}</button>}
-      {status==='NOT_CHECKED'&&serverNow!=null&&!inWindow&&<small className="usage-window-hint">Start Using Room is available only during the approved reservation time: {reservation.timeSlot}.</small>}
-      {status==='NOT_CHECKED'&&serverNow==null&&<small className="usage-window-hint">Checking the server time before enabling room usage…</small>}
+      {status==='NOT_CHECKED'&&<small className="usage-window-hint">Waiting for the approved reservation start time. The timer will start automatically.</small>}
       {error&&<p className="usage-session-error" role="alert">{error}</p>}
     </section>
   );
