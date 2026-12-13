@@ -9654,3 +9654,12 @@ html:not(.dark-mode) .auth-card .link-button {
 .campus-popup-own-details .campus-note-footer button,.campus-popup-own-details .campus-edit-reservation .outline-btn{font-size:10px}
 .app-shell.dark-mode .campus-popup-own-details .campus-personal-notes{background:var(--surface-subtle,#102039);border-color:var(--border,#2a3d5a)}
 .app-shell.dark-mode .campus-popup-own-details .campus-personal-notes textarea{background:var(--input-bg,#0d1b30);border-color:var(--border,#2a3d5a);color:var(--text,#edf3fc)}
+
+/* Daily Schedule popup: preserve campus-wide entries with an optional personal filter. */
+.campus-daily-popup .daily-popup-filters{display:grid;grid-template-columns:1fr 1fr;gap:6px;flex:none;margin:0}
+.campus-daily-popup .daily-popup-filters label{min-width:0;padding:6px 8px}
+.campus-daily-popup .daily-popup-filters input{font-size:10px;min-width:0}
+.daily-my-reservations-toggle{display:flex;align-items:center;gap:8px;flex:none;padding:7px 9px;border:1px solid var(--border,#dfe6f0);border-radius:9px;font-size:11px;font-weight:650;color:var(--text,#26344b);background:var(--surface-subtle,#f8faff)}
+.daily-my-reservations-toggle input{width:15px;height:15px;accent-color:var(--primary,#3478f6)}
+.campus-daily-popup .campus-popup-section{flex:1 1 0;min-height:0;overflow:auto;overscroll-behavior:contain}
+@media(max-width:680px){.campus-daily-popup .daily-popup-filters{grid-template-columns:1fr 1fr}}
