@@ -371,7 +371,20 @@ app.get('/api/events', async (req, res) => {
 });
 
 
-function userOwnsReservation(user,row){ return Number(user.id)===Number(row.user_id) || (row.user_id==null && normalizeEmail(user.email)===normalizeEmail(row.user_email)); }
+function userOwnsReservation(user,row){
+  if (Number(user.id)===Number(row.user_id)) return true;
+  if (row.user_id!=null) return false;
+  const actorEmail=normalizeEmail(user.email);
+  const reservationEmail=normalizeEmail(row.user_email);
+  if (actorEmail && reservationEmail && actorEmail===reservationEmail) return true;
+  // Legacy reservation rows may have neither a linked account ID nor an email.
+  // Only use an exact normalized account-name match when the stored email is
+  // absent or agrees with the authenticated account.
+  if (reservationEmail && actorEmail && reservationEmail!==actorEmail) return false;
+  const ownerName=normalizeInstructorName(row.user_name || row.owner_name);
+  const accountNames=[user.name,user.full_name,user.fullName,user.display_name].map(normalizeInstructorName).filter(Boolean);
+  return Boolean(ownerName && accountNames.includes(ownerName));
+}
 function validDbTime(value){ const m=String(value||'').match(/^(\d{2}):(\d{2}):(\d{2})$/); if(!m)return false; const h=Number(m[1]),mi=Number(m[2]),sec=Number(m[3]); return h>=0&&h<24&&mi>=0&&mi<60&&sec>=0&&sec<60; }
 function dbTimeMinutes(value){ if(!validDbTime(value)) return NaN; const [h,m]=String(value).split(':').map(Number); return h*60+m; }
 
@@ -2498,17 +2511,20 @@ function publicTeacherSchedule(item) {
 }
 
 // Older timetable rows may predate instructor_user_id. In that case, use an
-// exact normalized instructor/account-name match as a legacy ownership fallback.
+// exact normalized instructor/account-name match as the legacy ownership fallback.
+// This also supports Admin/Super Admin accounts that are themselves the named
+// instructor; the private-note API still stores notes under the authenticated
+// account ID and never grants access merely because a row is visible on campus.
 function isOwnedWeeklyScheduleRecord(schedule, actor) {
   if (!schedule || !actor) return false;
   if (schedule.instructor_user_id != null) {
     return Number(schedule.instructor_user_id) === Number(actor.id);
   }
-  return Boolean(
-    String(actor.role || '').toUpperCase() === 'TEACHER' &&
-    normalizeInstructorName(schedule.instructor) &&
-    normalizeInstructorName(schedule.instructor) === normalizeInstructorName(actor.name)
-  );
+  const instructorName = normalizeInstructorName(schedule.instructor);
+  const accountNames = [actor.name, actor.full_name, actor.fullName, actor.display_name]
+    .map(normalizeInstructorName)
+    .filter(Boolean);
+  return Boolean(instructorName && accountNames.includes(instructorName));
 }
 
 function publicPersonTimeline(timeline) {
@@ -2597,7 +2613,7 @@ app.get('/api/calendar/schedules', async (req, res) => {
       const date = String(row.reservation_date).slice(0, 10);
       const [startMinutes, endMinutes] = timeSlotParts(row.time_slot);
       const timeStatus = classifyScheduleTimeStatus({ date, startMinutes, endMinutes, today, nowMinutes });
-      const own = Number(row.user_id) === Number(actor.id) || (row.user_id == null && normalizeEmail(actor.email) === normalizeEmail(row.user_email));
+      const own = userOwnsReservation(actor, { user_id: row.user_id, user_email: row.user_email, user_name: row.user_name, owner_name: row.owner_name });
       return {
         id: Number(row.id), reservationId: Number(row.id),
         teacherName: String(row.owner_name || 'Teacher'), date, timeSlot: row.time_slot || '',
@@ -2642,7 +2658,7 @@ app.get('/api/calendar/schedules', async (req, res) => {
 
 async function getOwnedReservationForNote(actor, reservationId) {
   const rows = await dbQuery(
-    'SELECT id,user_id,user_email FROM reservations WHERE id=? LIMIT 1',
+    'SELECT id,user_id,user_email,user_name FROM reservations WHERE id=? LIMIT 1',
     [reservationId]
   );
   const reservation = rows[0];
